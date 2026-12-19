@@ -1358,17 +1358,25 @@ const ShipArt = (() => {
     { draw: colossus, box: [-350, -96, 252, 96] },
   ];
   const cache = [];
+  // The browser can silently wipe off-screen canvases (long pause in a background tab, GPU reset),
+  // so a lost cache is detected and repainted.
+  const lost = a => (a.ctx.isContextLost && a.ctx.isContextLost()) || a.cv.width === 0;
   function get(tier) {
-    if (cache[tier]) return cache[tier];
+    if (cache[tier] && !lost(cache[tier])) return cache[tier];
     const d = DESIGNS[tier], [x0, y0, x1, y1] = d.box;
     const cv = document.createElement('canvas');
     cv.width = Math.ceil((x1 - x0) * RES); cv.height = Math.ceil((y1 - y0) * RES);
     c = cv.getContext('2d');
+    cv.addEventListener('contextlost', () => { cache[tier] = null; });
+    cv.addEventListener('contextrestored', () => { cache[tier] = null; });
+    const cctx = c;
     c.scale(RES, RES); c.translate(-x0, -y0); c.lineJoin = 'round';
     d.draw();
     c = null;
-    return (cache[tier] = { cv, x0, y0, w: x1 - x0, h: y1 - y0 });
+    return (cache[tier] = { cv, ctx: cctx, x0, y0, w: x1 - x0, h: y1 - y0 });
   }
+  // repaint fresh whenever the tab comes back into view, in case the cache was cleared without notice
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) cache.length = 0; });
   function draw(ctx, tier) { const a = get(tier); ctx.drawImage(a.cv, a.x0, a.y0, a.w, a.h); }
   return { draw, get };
 })();
