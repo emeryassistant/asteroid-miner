@@ -244,6 +244,7 @@ const scanBias = () => TUNING.scanner.bias[lvl('scantier')];
 const previewCount = () => TUNING.scanner.preview[lvl('scantier')];
 const toolMult = (tool, type) => TUNING.tools[tool].mult[type];
 const bestOwnedTool = type => S.tools.reduce((b, t) => (toolMult(t, type) > toolMult(b, type) ? t : b), S.tools[0]);
+const miningSpeed = () => TUNING.baseDps * HULLS[hullTier()].turrets * (HULLS[hullTier()].turretPower || 1) * dpsMult() * (1 + (0.1 + 0.06 * lvl('dronetune')) * droneCount());
 const effDps = a => Math.max(TUNING.baseDps * toolMult(S.tool, a.type) * HULLS[hullTier()].turrets * (HULLS[hullTier()].turretPower || 1), a.maxHp / TUNING.timeCapSec) * dpsMult() * (1 + (0.1 + 0.06 * lvl('dronetune')) * droneCount());
 
 // =====================================================================
@@ -1630,12 +1631,13 @@ function drawTopBar() {
     text(`Perks · ${S.meta.charters}`, 714, 31, { size: 14, weight: 600 });
   }
   button(814, 10, 140, 32, { label: 'Pause  [P]', size: 14, on: () => { G.paused = true; } });
-  // ore per minute over the last minute of play: every upgrade should move this number
-  const log = G.oreLog || [], now = S.run.time;
-  while (log.length && log[0][0] < now - 60) log.shift();
-  const span = Math.max(15, Math.min(60, now)), rate = Math.round(log.reduce((a, e) => a + e[1], 0) * 60 / span);
-  text(`${rate.toLocaleString()} ore/min`, TUNING.W - 16, 26, { size: 16, weight: 700, align: 'right' });
-  text(`${S.mined} asteroids mined`, TUNING.W - 16, 43, { size: 11, align: 'right', color: 'rgba(232,236,246,0.65)' });
+  // mining speed: changes only when you upgrade (ship, tool power, drones), so it's a steady scoreboard for upgrades
+  const sp = Math.round(miningSpeed()), rock = G.ast || G.next;
+  text(`Mining speed ${sp.toLocaleString()}`, TUNING.W - 16, 26, { size: 16, weight: 700, align: 'right' });
+  if (rock) {
+    const m = toolMult(S.tool, rock.type), tag = m >= 1.5 ? 'FAST' : m < 1 ? 'SLOW' : 'OK';
+    text(`x${m} ${tag} on ${G.ast ? 'this' : 'next'} rock · ${S.mined} mined`, TUNING.W - 16, 43, { size: 11, align: 'right', color: m >= 1.5 ? '#8ff0b0' : m < 1 ? '#ff9a8c' : 'rgba(232,236,246,0.65)' });
+  }
 }
 function drawLeftColumn() {
   text('NEXT ROCKS', 16, 150, { size: 11, weight: 700, color: 'rgba(232,236,246,0.55)' });
