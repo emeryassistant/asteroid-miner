@@ -2084,14 +2084,16 @@ const TUT = [
   { rect: () => ({ x: 0, y: 0, w: 570, h: 52 }), title: 'Your ore',
     body: 'Every rock type gives a different ore. New ores unlock as you discover new kinds of rock.' },
   { rect: () => ({ x: TUNING.PLAY_W, y: 53, w: 320, h: TUNING.H - 53 }), title: 'Spend ore on upgrades',
-    body: 'Click a card to buy it. BUY NEXT marks the best pick, and the bar at the top tracks your progress toward it.' },
+    body: 'Click a card to buy it. Each card shows exactly what changes, like x1.50 → x1.75. BUY NEXT marks the best pick.' },
   { rect: () => { const r = rectToScreen(shipHotspots().tool); return { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 16 }; }, title: 'Swap tools',
     body: 'Click your turrets or press 1-4. Each tool is FAST on some rocks and SLOW on others, so match it to the rock.' },
+  { rect: () => ({ x: 964, y: 4, w: 232, h: 46 }), title: 'Mining speed',
+    body: 'Goes up every time you upgrade. The line under it tells you how well your current tool suits this rock.' },
   { rect: () => ({ x: 650, y: 688, w: 224, h: 128 }), title: 'Overdrive',
     body: 'Mining charges Overdrive. When the bar is full, press Space or click the button to blast a big chunk off the rock for extra ore.' },
   { rect: () => ({ x: 8, y: 134, w: 212, h: 160 + previewCount() * 58 + 40 }), title: 'Plan ahead',
     body: 'See the next rocks and the best tool for each. Your ship card shows how far every upgrade can go on this hull.' },
-  { rect: null, title: 'You\'re set', body: 'Mine, upgrade and work your way up to bigger ships. Replay this tour anytime from the pause menu (P).', last: true },
+  { rect: null, title: 'You\'re set', body: 'Reach the Colossus to unlock the Sector Jump: trade your fleet for Guild Charters and permanent perks. Replay this tour from pause (P).', last: true },
 ];
 function rrPath(x, y, w, h, r) {   // rounded rect added to the current path (no beginPath), for cut-outs
   ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
