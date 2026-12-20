@@ -638,10 +638,10 @@ function addShake(px) {
 function update(dt) {
   G.time += dt;
   updateStars(dt);
+  if (G.resetArm > 0) G.resetArm -= dt;   // ticks while paused too: the reset button lives on the pause screen
   if (G.scene !== 'play' || G.paused) return;
   G.avail = availableUpgrades();
   if (G.ventCd > 0) G.ventCd = Math.max(0, G.ventCd - dt);
-  if (G.resetArm > 0) G.resetArm -= dt;
   if (G.comboT > 0) G.comboT -= dt;
   updateDrones(dt);
   G.zoom += (zoomTarget() - G.zoom) * Math.min(1, dt * 1.5);
@@ -873,7 +873,7 @@ function button(x, y, w, h, o) {
   ctx.lineWidth = o.active ? 2 : 1;
   ctx.strokeStyle = o.active ? '#5be38a' : o.border || 'rgba(255,255,255,0.2)';
   ctx.stroke();
-  const c = o.disabled ? 'rgba(232,236,246,0.35)' : '#e8ecf6';
+  const c = o.disabled ? 'rgba(232,236,246,0.55)' : '#e8ecf6';
   if (o.sub) {
     text(o.label, x + w / 2, y + h / 2 - 4, { size: 14, weight: 600, color: c, align: 'center' });
     text(o.sub, x + w / 2, y + h / 2 + 14, { size: 12, color: o.subColor || 'rgba(232,236,246,0.6)', align: 'center' });
@@ -922,7 +922,7 @@ function renderTitle() {
   text('Mine random asteroids, match your tools to the rock, and rebuild your ship.', cx, 420, { size: 18, align: 'center', color: '#c9d2ea' });
   const pulse = 0.6 + 0.4 * Math.sin(G.time * 4);
   text(hadSave ? `Click to continue  ·  ${S.mined} asteroids mined` : 'Click to start', cx, 520, { size: 26, weight: 700, align: 'center', color: `rgba(91,227,138,${pulse})` });
-  text('Click weak spots  ·  click ship parts or press 1-3 to swap tools  ·  Space vents heat  ·  P pause  ·  M mute', cx, 590, { size: 15, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  text('Click weak spots  ·  click ship parts or press 1-3 to swap tools  ·  Space vents heat  ·  P pause  ·  M mute', cx, 590, { size: 16, align: 'center', color: 'rgba(232,236,246,0.6)' });
 }
 
 function renderPlay() {
@@ -948,7 +948,7 @@ function renderPlay() {
   if (G.phase === 'mining' && G.ast) drawAsteroidLabels();
   else if (G.next) {
     const tt = travelTime();
-    text('TRAVELLING', AST.x, 448, { size: 13, weight: 700, align: 'center', color: 'rgba(232,236,246,0.55)' });
+    text('TRAVELLING', AST.x, 448, { size: 14, weight: 700, align: 'center', color: 'rgba(232,236,246,0.55)' });
     text(G.next.type === 'treasure' ? 'Arriving: TREASURE ASTEROID' : `Arriving: ${TYPES[G.next.type].name}, ${TUNING.sizes[G.next.size].label}${G.next.rich ? ' · RICH VEIN' : ''}`, AST.x, 474, { size: 18, weight: 600, align: 'center' });
     text(`${Math.max(0, tt - G.travelT).toFixed(1)}s`, AST.x, 498, { size: 14, align: 'center', color: 'rgba(232,236,246,0.6)' });
   }
@@ -962,11 +962,25 @@ function renderPlay() {
   drawHint();
   drawPanel();
   drawPicker();
-  if (G.paused) {
-    ctx.fillStyle = 'rgba(5,6,12,0.7)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
-    text('PAUSED', TUNING.W / 2, TUNING.H / 2 - 20, { size: 48, weight: 800, align: 'center' });
-    text('Click or press P to resume', TUNING.W / 2, TUNING.H / 2 + 24, { size: 18, align: 'center', color: 'rgba(232,236,246,0.7)' });
-  }
+  if (G.paused) drawPause();
+}
+
+// Pause screen: resume is the primary action; settings below it; the destructive reset sits apart at the bottom.
+function drawPause() {
+  G.buttons = [];   // only the pause screen is clickable while paused
+  ctx.fillStyle = 'rgba(5,6,12,0.82)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  const cx = TUNING.W / 2, w = 280, x = cx - w / 2;
+  text('Paused', cx, 250, { size: 40, weight: 800, align: 'center' });
+  button(x, 290, w, 48, { label: 'Resume  [P]', size: 16, active: true, on: () => { G.paused = false; } });
+  text('SETTINGS', x, 384, { size: 11, weight: 700, color: 'rgba(232,236,246,0.6)' });
+  button(x, 396, w, 40, { label: `Sound: ${S.settings.sound ? 'On' : 'Off'}   [M]`, on: () => { S.settings.sound = !S.settings.sound; save(); } });
+  button(x, 444, w, 40, { label: `Screen shake: ${S.settings.shake ? 'On' : 'Off'}`, on: () => { S.settings.shake = !S.settings.shake; save(); } });
+  text('Controls: click weak spots · 1-4 swap tools · Space vents heat', cx, 524, { size: 12, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  button(x, 600, w, 40, {
+    label: G.resetArm > 0 ? 'Click again to erase everything' : 'Reset save…', border: '#ff7a6a',
+    on: () => { if (G.resetArm > 0) { resetGame(); G.paused = false; } else G.resetArm = 3; },
+  });
+  text('Deletes all progress. Cannot be undone.', cx, 660, { size: 12, align: 'center', color: 'rgba(255,154,140,0.8)' });
 }
 
 function asteroidPath(a, s) {
@@ -1033,7 +1047,7 @@ function drawAsteroidLabels() {
     ctx.strokeStyle = urgent && Math.sin(G.time * 14) > 0 ? '#ff6a4d' : '#ffd75e'; ctx.lineWidth = 5;
     ctx.beginPath(); ctx.arc(P.x, P.y, R + 14, -Math.PI / 2, -Math.PI / 2 + k * 6.283); ctx.stroke();
     text(`TREASURE · ${Math.max(0, a.timeLeft).toFixed(1)}s`, P.x, top - 24, { size: 18, weight: 800, align: 'center', color: urgent ? '#ff8a6a' : '#ffd75e' });
-    text('Any tool works. Click weak spots fast!', P.x, top, { size: 13, weight: 700, align: 'center', color: '#fff1a8' });
+    text('Any tool works. Click weak spots fast!', P.x, top, { size: 14, weight: 700, align: 'center', color: '#fff1a8' });
     const bw = 180, bx = P.x - bw / 2, by = P.y + R + 26;
     rr(bx, by, bw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
     rr(bx, by, Math.max(4, bw * (a.hp / a.maxHp)), 8, 4); ctx.fillStyle = '#ffd75e'; ctx.fill();
@@ -1560,15 +1574,12 @@ function drawTopBar() {
     ctx.fillStyle = known ? RES[k].color : '#444b5c';
     ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(9, 0); ctx.lineTo(0, 9); ctx.lineTo(-9, 0); ctx.closePath(); ctx.fill();
     ctx.restore();
-    text(known ? `${RES[k].name}  ${Math.floor(G.disp[k])}` : '???', p.x + 18, p.y + 6, { size: 16, weight: 600, color: known ? '#e8ecf6' : '#5a6070' });
+    text(known ? `${RES[k].name}  ${Math.floor(G.disp[k])}` : '???', p.x + 18, p.y + 6, { size: 16, weight: 600, color: known ? '#e8ecf6' : '#7a8090' });
   }
-  button(590, 10, 104, 32, { label: `Sound: ${S.settings.sound ? 'On' : 'Off'}`, size: 13, on: () => { S.settings.sound = !S.settings.sound; save(); } });
-  button(702, 10, 104, 32, { label: `Shake: ${S.settings.shake ? 'On' : 'Off'}`, size: 13, on: () => { S.settings.shake = !S.settings.shake; save(); } });
-  button(814, 10, 140, 32, {
-    label: G.resetArm > 0 ? 'Click again to reset' : 'Reset save', size: 13, border: G.resetArm > 0 ? '#ff7a6a' : undefined,
-    on: () => { if (G.resetArm > 0) resetGame(); else G.resetArm = 3; },
-  });
-  text(`Asteroids mined: ${S.mined}`, TUNING.W - 16, 32, { size: 15, weight: 600, align: 'right', color: 'rgba(232,236,246,0.75)' });
+  button(590, 10, 104, 32, { label: `Sound: ${S.settings.sound ? 'On' : 'Off'}`, size: 14, on: () => { S.settings.sound = !S.settings.sound; save(); } });
+  button(702, 10, 104, 32, { label: `Shake: ${S.settings.shake ? 'On' : 'Off'}`, size: 14, on: () => { S.settings.shake = !S.settings.shake; save(); } });
+  button(814, 10, 140, 32, { label: 'Pause  [P]', size: 14, on: () => { G.paused = true; } });
+  text(`Asteroids mined: ${S.mined}`, TUNING.W - 16, 32, { size: 16, weight: 600, align: 'right', color: 'rgba(232,236,246,0.75)' });
 }
 function drawLeftColumn() {
   text('NEXT ROCKS', 16, 150, { size: 11, weight: 700, color: 'rgba(232,236,246,0.55)' });
@@ -1579,7 +1590,7 @@ function drawLeftColumn() {
     ctx.fillStyle = TYPES[a.type].fill; ctx.strokeStyle = TYPES[a.type].edge; ctx.lineWidth = 2;
     const r = a.size === 'S' ? 9 : a.size === 'M' ? 12 : 15;
     ctx.beginPath(); ctx.arc(x + 26, y + 25, r, 0, 6.283); ctx.fill(); ctx.stroke();
-    text(a.type === 'treasure' ? 'TREASURE!' : `${TYPES[a.type].name}, ${TUNING.sizes[a.size].label}${a.rich ? ' ★' : ''}`, x + 50, y + 21, { size: 13, weight: a.type === 'treasure' ? 800 : 600, color: a.rich || a.type === 'treasure' ? '#ffd75e' : '#e8ecf6' });
+    text(a.type === 'treasure' ? 'TREASURE!' : `${TYPES[a.type].name}, ${TUNING.sizes[a.size].label}${a.rich ? ' ★' : ''}`, x + 50, y + 21, { size: 14, weight: a.type === 'treasure' ? 800 : 600, color: a.rich || a.type === 'treasure' ? '#ffd75e' : '#e8ecf6' });
     text(a.type === 'treasure' ? `${TUNING.treasure.time}s to crack it, any tool` : `best: ${TUNING.tools[bestOwnedTool(a.type)].name}`, x + 50, y + 39, { size: 11, color: 'rgba(232,236,246,0.6)' });
   });
   // your ship: hull, turrets, and how far each upgrade can go on this hull
@@ -1620,14 +1631,14 @@ function drawShipUI() {
   G.buttons.push({ x: t.x, y: t.y, w: t.w, h: t.h, on: () => { G.picker = G.picker === 'tool' ? null : 'tool'; sfx.click(); } });
   const tl = geom().toolLabel, tlp = tl ? toScreen(SHIP.x + SHIP.k * tl[0], SHIP.y + SHIP.k * tl[1]) : null;
   const tlx = tlp ? tlp.x : t.x + t.w + 14, tly = tlp ? tlp.y : t.y + 30;
-  text(`TOOL: ${TUNING.tools[S.tool].name}`, tlx, tly, { size: 13, weight: 700, color: TUNING.tools[S.tool].color });
+  text(`TOOL: ${TUNING.tools[S.tool].name}`, tlx, tly, { size: 14, weight: 700, color: TUNING.tools[S.tool].color });
   text(better ? 'better tool available: click' : 'click to swap', tlx, tly + 17, { size: 11, color: better ? '#5be38a' : 'rgba(232,236,246,0.55)' });
   const sc = rectToScreen(hs.scanner), hoverS = pointIn(G.mouse, sc.x, sc.y, sc.w, sc.h) || G.picker === 'scanner';
   if (hoverS) { ctx.strokeStyle = '#e8ecf6'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(sc.cx, sc.cy, 26, 0, 6.283); ctx.stroke(); }
   G.buttons.push({ x: sc.x, y: sc.y, w: sc.w, h: sc.h, on: () => { G.picker = G.picker === 'scanner' ? null : 'scanner'; sfx.click(); } });
   const lp = geom().label ? toScreen(SHIP.x + SHIP.k * geom().label[0], SHIP.y + SHIP.k * geom().label[1]) : null;
   const lx = lp ? lp.x : sc.x - 10, ly = lp ? lp.y : sc.cy;
-  text(`SCANNER: ${SCANNERS[S.scanner].name}`, lx, ly - 2, { size: 13, weight: 700, align: 'right', color: SCANNERS[S.scanner].color });
+  text(`SCANNER: ${SCANNERS[S.scanner].name}`, lx, ly - 2, { size: 14, weight: 700, align: 'right', color: SCANNERS[S.scanner].color });
   text(`Mk ${ROMAN[lvl('scantier')]} · click to swap`, lx, ly + 15, { size: 11, align: 'right', color: 'rgba(232,236,246,0.55)' });
 }
 function drawPicker() {
@@ -1647,8 +1658,8 @@ function drawPicker() {
       const owned = S.tools.includes(id), m = type ? toolMult(id, type) : 1;
       button(x + 10, by, w - 20, rowH, {
         label: owned ? `${i + 1}  ${TUNING.tools[id].name}` : 'Locked',
-        sub: owned ? (type ? `x${m} on ${TYPES[type].name.toLowerCase()}${G.phase === 'travel' ? ' (next rock)' : ''}` : '') : 'buy it in upgrades',
-        subColor: !owned ? 'rgba(232,236,246,0.45)' : m >= 1.5 ? '#5be38a' : m < 1 ? '#ff7a6a' : 'rgba(232,236,246,0.6)',
+        sub: owned ? (type ? `x${m} ${m >= 1.5 ? 'FAST' : m < 1 ? 'SLOW' : 'OK'} on ${TYPES[type].name.toLowerCase()}${G.phase === 'travel' ? ' (next rock)' : ''}` : '') : 'buy it in upgrades',
+        subColor: !owned ? 'rgba(232,236,246,0.6)' : m >= 1.5 ? '#5be38a' : m < 1 ? '#ff7a6a' : 'rgba(232,236,246,0.6)',
         disabled: !owned, active: S.tool === id, border: TUNING.tools[id].color, on: () => setTool(id),
       });
     } else {
@@ -1669,9 +1680,9 @@ function drawGoal() {
   ctx.fillStyle = 'rgba(10,12,24,0.75)'; ctx.fill();
   const ready = g && canAfford(g.cost);
   ctx.strokeStyle = ready ? '#5be38a' : 'rgba(255,255,255,0.15)'; ctx.lineWidth = ready ? 2 : 1; ctx.stroke();
-  if (!g) { text('Every upgrade bought. More coming in the next build!', x + w / 2, y + 31, { size: 15, align: 'center' }); return; }
+  if (!g) { text('Every upgrade bought. More coming in the next build!', x + w / 2, y + 31, { size: 16, align: 'center' }); return; }
   text(ready ? 'READY: BUY IT IN THE PANEL' : 'NEXT UPGRADE', x + 14, y + 20, { size: 11, weight: 700, color: ready ? '#5be38a' : 'rgba(232,236,246,0.55)' });
-  text(g.name, x + 14, y + 41, { size: 17, weight: 700 });
+  text(g.name, x + 14, y + 41, { size: 18, weight: 700 });
   Object.keys(g.cost).forEach((k, i) => {
     const bx = x + 290 + i * 100, need = g.cost[k], have = Math.min(S.res[k], need);
     text(`${RES[k].name} ${Math.floor(have)}/${need}`, bx, y + 22, { size: 12, color: have >= need ? '#5be38a' : 'rgba(232,236,246,0.75)' });
@@ -1693,6 +1704,7 @@ function drawHeatColumn() {
   text(G.stall > 0 ? 'OVERHEATED: TOOL STALLED' : 'TOOL HEAT', hx, hy - 8, { size: 11, weight: 700, color: G.stall > 0 && Math.sin(G.time * 16) > 0 ? '#ff6a4d' : 'rgba(232,236,246,0.6)' });
   rr(hx, hy, hw, hh, 6); ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fill();
   const hk = G.heat / TUNING.heat.max;
+  text(`${Math.round(hk * 100)}%${hk >= 0.8 ? ' HOT' : ''}`, hx + hw, hy - 8, { size: 11, weight: 700, align: 'right', color: hk >= 0.8 ? '#ff9a8c' : 'rgba(232,236,246,0.7)' });
   const hc = hk < 0.5 ? '#5be38a' : hk < 0.8 ? '#ffb347' : '#ff5a3c';
   if (hk > 0.01) { rr(hx, hy, Math.max(8, hw * hk), hh, 6); ctx.fillStyle = hc; ctx.fill(); }
   const vx = hx, vy = 748, vw = hw, vh = 58;
@@ -1708,45 +1720,66 @@ function drawHeatColumn() {
 }
 
 function drawPanel() {
-  const px = TUNING.PLAY_W;
+  const px = TUNING.PLAY_W, top = 94, bottom = TUNING.H - 8, step = 84;
   ctx.fillStyle = '#0b0e1c'; ctx.fillRect(px, 53, 320, TUNING.H - 53);
   ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(px, 53, 1, TUNING.H);
-  text('UPGRADES', px + 16, 82, { size: 13, weight: 800, color: 'rgba(232,236,246,0.7)' });
-  const items = G.avail.slice(0, 9);
-  items.forEach((it, i) => {
-    const x = px + 12, y = 94 + i * 84, w = 296, h = 76;
+  text('UPGRADES', px + 16, 82, { size: 12, weight: 800, color: 'rgba(232,236,246,0.7)' });
+  if (!G.avail.length) { text('Nothing to buy yet. Keep mining!', px + 160, 130, { size: 14, align: 'center', color: 'rgba(232,236,246,0.65)' }); return; }
+  const maxScroll = Math.max(0, G.avail.length * step - (bottom - top));
+  G.panelMax = maxScroll;
+  G.panelScroll = clamp(G.panelScroll || 0, 0, maxScroll);
+  const goal = G.avail.find(it => !it.locked);   // the same upgrade the goal banner points at
+  ctx.save(); ctx.beginPath(); ctx.rect(px, top - 4, 320, bottom - top + 4); ctx.clip();
+  G.avail.forEach((it, i) => {
+    const x = px + 12, y = top + i * step - G.panelScroll, w = 296, h = 76;
+    if (y + h < top - 4 || y > bottom) return;
     const locked = it.locked > 0, isHull = !!it.u.hull;
-    const afford = !locked && canAfford(it.cost);
+    const afford = !locked && canAfford(it.cost), isGoal = it === goal && afford;
     const hover = !locked && pointIn(G.mouse, x, y, w, h);
-    if (!locked) G.buttons.push({ x, y, w, h, on: () => buy(it) });
+    if (!locked && y >= top - 4 && y + h <= bottom + 4) G.buttons.push({ x, y, w, h, on: () => buy(it) });
     rr(x, y, w, h, 10);
-    ctx.fillStyle = locked ? 'rgba(255,255,255,0.02)' : afford ? (hover ? 'rgba(91,227,138,0.2)' : 'rgba(91,227,138,0.1)')
+    // hierarchy: the next buy is filled and bold; other affordable cards get a quiet green edge; the rest stay neutral
+    ctx.fillStyle = locked ? 'rgba(255,255,255,0.02)' : isGoal ? (hover ? 'rgba(91,227,138,0.26)' : 'rgba(91,227,138,0.17)')
+      : afford ? (hover ? 'rgba(91,227,138,0.14)' : 'rgba(91,227,138,0.06)')
       : isHull ? 'rgba(255,215,94,0.08)' : hover ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.04)';
     ctx.fill();
-    ctx.strokeStyle = afford ? '#5be38a' : isHull ? '#ffd75e' : locked ? 'rgba(255,255,255,0.07)' : 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = afford || isHull ? 2 : 1; ctx.stroke();
-    text(it.name, x + 12, y + 22, { size: 15, weight: 700, color: locked ? 'rgba(232,236,246,0.4)' : isHull ? '#ffd75e' : '#e8ecf6' });
-    if (isHull) text('NEW SHIP', x + w - 12, y + 20, { size: 10, weight: 800, align: 'right', color: '#ffd75e' });
+    ctx.strokeStyle = isGoal ? '#5be38a' : isHull ? '#ffd75e' : afford ? 'rgba(91,227,138,0.45)' : locked ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.14)';
+    ctx.lineWidth = isGoal || isHull ? 2 : 1; ctx.stroke();
+    text(it.name, x + 12, y + 22, { size: 16, weight: 700, color: locked ? 'rgba(232,236,246,0.55)' : isHull ? '#ffd75e' : '#e8ecf6' });
+    // status word on the right, so "can buy" never relies on colour alone
+    const tag = isHull ? 'NEW SHIP' : isGoal ? 'BUY NEXT' : afford ? 'CAN BUY' : '';
+    if (tag) text(tag, x + w - 12, y + 20, { size: 11, weight: 800, align: 'right', color: isHull ? '#ffd75e' : isGoal ? '#5be38a' : 'rgba(143,240,176,0.85)' });
     if (locked) {
-      text(it.desc, x + 12, y + 41, { size: 12, color: 'rgba(232,236,246,0.35)' });
-      text(`Locked: needs the ${HULLS[it.locked].name} hull`, x + 12, y + 63, { size: 12, weight: 600, color: 'rgba(255,215,94,0.7)' });
+      text(it.desc, x + 12, y + 42, { size: 12, color: 'rgba(232,236,246,0.55)' });
+      text(`Locked: needs the ${HULLS[it.locked].name} hull`, x + 12, y + 64, { size: 12, weight: 600, color: 'rgba(255,215,94,0.8)' });
       return;
     }
-    text(it.desc, x + 12, y + 41, { size: 12, color: 'rgba(232,236,246,0.65)' });
+    text(it.desc, x + 12, y + 42, { size: 12, color: 'rgba(232,236,246,0.7)' });
+    // cost chips; if they'd overflow the card, drop the names and use the same diamond icons as the top bar
+    const labels = Object.keys(it.cost).map(k => { const need = it.cost[k], ok = S.res[k] >= need; return { k, ok, num: ok ? `${need}` : `${Math.floor(S.res[k])}/${need}` }; });
+    font(12, 600);
+    const full = labels.reduce((a, l) => a + ctx.measureText(`${RES[l.k].name} ${l.num}`).width + 20, 0) <= w - 20;
     let cx = x + 12;
-    for (const k in it.cost) {
-      const ok = S.res[k] >= it.cost[k];
-      const label = `${RES[k].name} ${it.cost[k]}`;
-      font(12, 600);
-      const tw = ctx.measureText(label).width;
-      rr(cx, y + 50, tw + 14, 18, 9);
-      ctx.fillStyle = ok ? 'rgba(91,227,138,0.18)' : 'rgba(255,122,106,0.14)'; ctx.fill();
-      text(label, cx + 7, y + 63, { size: 12, weight: 600, color: ok ? '#8ff0b0' : '#ff9a8c' });
-      cx += tw + 20;
+    for (const l of labels) {
+      const label = full ? `${RES[l.k].name} ${l.num}` : l.num, icon = full ? 0 : 12;
+      const fs = full ? 12 : 11, pad = full ? 14 : 10;
+      font(fs, 600);
+      const tw = ctx.measureText(label).width + icon;
+      rr(cx, y + 50, tw + pad, 18, 9);
+      ctx.fillStyle = l.ok ? 'rgba(91,227,138,0.18)' : 'rgba(255,122,106,0.14)'; ctx.fill();
+      if (!full) { ctx.fillStyle = RES[l.k].color; ctx.beginPath(); const dx = cx + 10, dy = y + 59; ctx.moveTo(dx, dy - 5); ctx.lineTo(dx + 5, dy); ctx.lineTo(dx, dy + 5); ctx.lineTo(dx - 5, dy); ctx.closePath(); ctx.fill(); }
+      text(label, cx + pad / 2 + icon, y + 63, { size: fs, weight: 600, color: l.ok ? '#8ff0b0' : '#ff9a8c' });
+      cx += tw + pad + (full ? 6 : 4);
     }
   });
-  if (G.avail.length > 9) text(`+${G.avail.length - 9} more`, px + 160, TUNING.H - 20, { size: 12, align: 'center', color: 'rgba(232,236,246,0.5)' });
-  if (!G.avail.length) text('Nothing to buy yet. Keep mining!', px + 160, 130, { size: 14, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  ctx.restore();
+  // scroll cues: fade at the edges and a thin scrollbar when the list overflows
+  if (maxScroll > 0) {
+    if (G.panelScroll > 0) { const g = ctx.createLinearGradient(0, top - 4, 0, top + 24); g.addColorStop(0, 'rgba(11,14,28,0.95)'); g.addColorStop(1, 'rgba(11,14,28,0)'); ctx.fillStyle = g; ctx.fillRect(px + 1, top - 4, 319, 28); }
+    if (G.panelScroll < maxScroll) { const g = ctx.createLinearGradient(0, bottom - 40, 0, bottom); g.addColorStop(0, 'rgba(11,14,28,0)'); g.addColorStop(1, 'rgba(11,14,28,0.95)'); ctx.fillStyle = g; ctx.fillRect(px + 1, bottom - 40, 319, 48); text('scroll for more', px + 160, TUNING.H - 12, { size: 12, align: 'center', color: 'rgba(232,236,246,0.65)' }); }
+    const trackH = bottom - top, barH = Math.max(40, trackH * trackH / (trackH + maxScroll));
+    rr(px + 312, top + (trackH - barH) * (G.panelScroll / maxScroll), 4, barH, 2); ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fill();
+  }
 }
 
 // =====================================================================
@@ -1757,13 +1790,20 @@ function toVirtual(e) {
   return { x: (e.clientX - r.left - view.ox) / view.scale, y: (e.clientY - r.top - view.oy) / view.scale };
 }
 canvas.addEventListener('pointermove', e => { G.mouse = toVirtual(e); });
+canvas.addEventListener('wheel', e => {
+  const p = toVirtual(e);
+  if (G.scene === 'play' && p.x > TUNING.PLAY_W && G.panelMax > 0) { e.preventDefault(); G.panelScroll = clamp((G.panelScroll || 0) + e.deltaY, 0, G.panelMax); }
+}, { passive: false });
 canvas.addEventListener('pointerdown', e => {
   e.preventDefault();
   SFX.unlock();
   const p = toVirtual(e);
   G.mouse = p;
   if (G.scene === 'title') { G.scene = 'play'; sfx.click(); return; }
-  if (G.paused) { G.paused = false; return; }
+  if (G.paused) {
+    for (let i = G.buttons.length - 1; i >= 0; i--) { const b = G.buttons[i]; if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; } }
+    return;   // clicks outside the buttons do nothing, so a stray click can't resume mid-thought
+  }
   for (let i = G.buttons.length - 1; i >= 0; i--) {   // last drawn = on top
     const b = G.buttons[i];
     if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; }
