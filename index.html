@@ -182,7 +182,7 @@ const geom = () => HULL_GEOM[hullTier()];
 // =====================================================================
 const UPGRADES = [
   { id: 'hull', max: 3, hull: true, name: l => `New ship: ${HULLS[l + 1].name}`, desc: l => HULLS[l + 1].desc,
-    cost: l => [{ iron: 115, ice: 100, copper: 70 }, { iron: 235, ice: 250, copper: 160, crystal: 120 }, { iron: 790, ice: 1000, copper: 550, crystal: 360 }][l], req: () => S.mined >= 6 },
+    cost: l => [{ iron: 115, ice: 100, copper: 70 }, { iron: 235, ice: 250, copper: 160, crystal: 120 }, { iron: 1070, ice: 1350, copper: 740, crystal: 490 }][l], req: () => S.mined >= 6 },
   { id: 'lance', max: 1, name: () => 'Thermal Lance', desc: () => 'New tool. x1.5 speed on icy asteroids.',
     cost: () => ({ iron: 30 }), req: () => true, apply: () => S.tools.push('lance') },
   { id: 'thruster', max: 5, name: l => `Thrusters Mk ${ROMAN[l + 1]}`,
@@ -547,6 +547,7 @@ function buy(item) {
   S.up[item.u.id] = item.l + 1;
   if (item.u.apply) item.u.apply();
   if (item.u.hull) S.run.hullAt[hullTier()] = S.run.time;
+  if (item.u.hull && canJump() && !S.run.locked) S.run.locked = chartersCalc();
   if (item.u.id === 'dronebay') S.run.droneBought = true;
   if (item.u.hull) {   // a new ship: richer fields from the next asteroid on
     G.queue = [];
@@ -1713,7 +1714,7 @@ function drawGoal() {
   const ready = g && canAfford(g.cost);
   ctx.strokeStyle = ready ? '#5be38a' : 'rgba(255,255,255,0.15)'; ctx.lineWidth = ready ? 2 : 1; ctx.stroke();
   if (!g || canJump()) {
-    if (canJump()) { ctx.strokeStyle = CHARTER; ctx.lineWidth = 2; rr(x, y, w, h, 10); ctx.stroke(); text('SECTOR JUMP READY', x + 14, y + 20, { size: 11, weight: 700, color: CHARTER }); text(`Jump for +${chartersPreview().total} Guild Charters, or keep upgrading first`, x + 14, y + 41, { size: 16, weight: 700 }); }
+    if (canJump()) { ctx.strokeStyle = CHARTER; ctx.lineWidth = 2; rr(x, y, w, h, 10); ctx.stroke(); text('SECTOR JUMP READY', x + 14, y + 20, { size: 11, weight: 700, color: CHARTER }); text(`Jump for +${chartersPreview().total} Guild Charters (locked in)`, x + 14, y + 41, { size: 16, weight: 700 }); }
     else text('Every upgrade bought.', x + w / 2, y + 31, { size: 16, align: 'center' });
     return;
   }
@@ -1839,7 +1840,7 @@ function drawPanel() {
 // =====================================================================
 const CHARTER = '#7fe0ff';   // prestige accent: charters, the jump, perks
 const ORE_VALUE = { iron: 1, ice: 1, copper: 1.5, crystal: 2 };
-const PRESTIGE = { valueDiv: 13, leftoverDiv: 24, speedTargetMin: 35, speedPerMin: 1 / 4, firstJump: 3 };
+const PRESTIGE = { valueDiv: 16, leftoverDiv: 30, speedTargetMin: 35, speedPerMin: 1 / 4, firstJump: 3 };
 const perk = id => S.meta.perks[id] || 0;
 const PERK_BRANCHES = ['Mining', 'Fleet', 'Systems'];
 const PERKS = [
@@ -1869,15 +1870,18 @@ function applyStartPerks() {
 
 // ---- Charters: diminishing returns on ore, a smaller cut of leftovers, a speed bonus, a first-jump bonus
 const canJump = () => hullTier() >= HULLS.length - 1;
-function chartersPreview() {
+// Payout locks in the moment you buy the final hull (S.run.locked), so lingering doesn't inflate it.
+function chartersCalc() {
   const left = Object.keys(S.res).reduce((a, k) => a + S.res[k] * ORE_VALUE[k], 0);
-  const min = S.run.time / 60;
-  const ore = Math.floor(Math.sqrt(S.run.value) / PRESTIGE.valueDiv);
+  const min = S.run.time / 60, target = speedTarget();
+  const ore = Math.floor(Math.sqrt(S.run.value / (1 + 0.15 * perk('claims'))) / PRESTIGE.valueDiv);   // perks don't snowball the payout
   const leftover = Math.floor(Math.sqrt(left) / PRESTIGE.leftoverDiv);
-  const speed = S.run.legacy || S.run.time < 120 ? 0 : Math.max(0, Math.floor((PRESTIGE.speedTargetMin - min) * PRESTIGE.speedPerMin));
+  const speed = S.run.legacy || S.run.time < 120 ? 0 : Math.max(0, Math.floor((target - min) * PRESTIGE.speedPerMin));
   const first = S.meta.jumps === 0 ? PRESTIGE.firstJump : 0;
-  return { ore, leftover, speed, first, total: ore + leftover + speed + first, min };
+  return { ore, leftover, speed, first, total: ore + leftover + speed + first, min, target };
 }
+const speedTarget = () => Math.max(15, PRESTIGE.speedTargetMin - 4 * (S.meta.sector - 1));   // tighter each sector
+function chartersPreview() { return S.run.locked || chartersCalc(); }
 function sectorJump() {
   const earned = chartersPreview();
   const meta = S.meta, settings = S.settings, hints = S.hints;
@@ -1963,8 +1967,8 @@ function drawJumpConfirm() {
   const w = 560, h = 520, x = (TUNING.W - w) / 2, y = 150, c = chartersPreview();
   rr(x, y, w, h, 14); ctx.fillStyle = '#0e1122'; ctx.fill(); ctx.strokeStyle = CHARTER; ctx.lineWidth = 1.5; ctx.stroke();
   text(`Jump to Sector ${S.meta.sector + 1}?`, x + 24, y + 44, { size: 26, weight: 800 });
-  text(`This run: ${fmtTime(S.run.time)} · ${S.mined} asteroids`, x + 24, y + 70, { size: 14, color: 'rgba(232,236,246,0.7)' });
-  const rows = [['Ore mined this run', c.ore], ['Leftover ore in the hold', c.leftover], [`Speed bonus (under ${PRESTIGE.speedTargetMin} min)`, c.speed]];
+  text(`Payout locked in when you got the Colossus. Staying longer won't change it.`, x + 24, y + 70, { size: 14, color: 'rgba(232,236,246,0.7)' });
+  const rows = [['Ore mined this run', c.ore], ['Leftover ore in the hold', c.leftover], [`Speed bonus (Colossus under ${c.target} min, you: ${fmtTime(c.min * 60)})`, c.speed]];
   if (c.first) rows.push(['First jump bonus', c.first]);
   rows.forEach(([k, v], i) => {
     const ry = y + 108 + i * 28;
