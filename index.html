@@ -330,7 +330,7 @@ function initRuntime() {
   fillQueue();
 }
 function makeStars() {
-  return Array.from({ length: 170 }, () => ({ x: Math.random() * TUNING.PLAY_W, y: rand(52, TUNING.H), z: rand(0.15, 1) }));
+  return Array.from({ length: 170 }, () => ({ x: Math.random() * TUNING.W, y: rand(52, TUNING.H), z: rand(0.15, 1) }));
 }
 
 // =====================================================================
@@ -682,7 +682,7 @@ function updateStars(dt) {
   if (G.paused) return;
   for (const s of G.stars) {
     s.y += G.starSpeed * s.z * dt;   // the ship flies up, so stars stream down
-    if (s.y > TUNING.H) { s.y -= TUNING.H - 52; s.x = Math.random() * TUNING.PLAY_W; }
+    if (s.y > TUNING.H) { s.y -= TUNING.H - 52; s.x = Math.random() * TUNING.W; }
   }
 }
 
@@ -924,7 +924,7 @@ function renderBackground() {
   ctx.fillStyle = '#070912'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
   const g = ctx.createRadialGradient(AST.x, AST.y, 40, AST.x, AST.y, 640);
   g.addColorStop(0, 'rgba(60,50,110,0.28)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, TUNING.PLAY_W, TUNING.H);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
   const streak = Math.max(0, G.starSpeed - 60) * 0.035;
   for (const st of G.stars) {
     ctx.globalAlpha = 0.3 + st.z * 0.7;
@@ -947,7 +947,7 @@ function renderTitle() {
   text('Mine random asteroids, match your tools to the rock, and rebuild your ship.', cx, 420, { size: 18, align: 'center', color: '#c9d2ea' });
   const pulse = 0.6 + 0.4 * Math.sin(G.time * 4);
   text(hadSave ? `Click to continue  ·  ${S.mined} asteroids mined` : 'Click to start', cx, 520, { size: 26, weight: 700, align: 'center', color: `rgba(91,227,138,${pulse})` });
-  text('Click weak spots  ·  click ship parts or press 1-3 to swap tools  ·  Space vents heat  ·  P pause  ·  M mute', cx, 590, { size: 16, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  text('Click weak spots  ·  click ship parts or press 1-4 to swap tools  ·  Space vents heat  ·  P pause  ·  M mute', cx, 590, { size: 16, align: 'center', color: 'rgba(232,236,246,0.6)' });
 }
 
 function renderPlay() {
