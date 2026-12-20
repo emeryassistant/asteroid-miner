@@ -40,7 +40,7 @@ const TUNING = {
   travelTimes: [6, 4.5, 3.2, 2.2, 1.5],   // one thruster level per ship class
   autofitDelay: [3, 1],         // seconds after arrival, by Auto-Fitter level
   powerPerLevel: 0.25,
-  heat: { gainPerSec: 9, sinkMult: 0.8, max: 100, stallSec: 2, stallCoolTo: 50, travelCoolPerSec: 25, ventCdBase: 6, ventCdMin: 3 },
+  heat: { gainPerSec: 8, max: 100, coreRate: 0.25, blastFrac: 0.25, blastPerCore: 0.06, blastOre: 0.2 },   // Overdrive: mining charges it, Space fires a blast
   weak: { intervalMin: 2.5, intervalMax: 4, life: 2.2, bonusDmg: 0.10, bonusDmgPerSensor: 0.04, bonusYield: 0.15, clickRadius: 32, sensorIntervalMult: 0.2, firstDelay: 1.5 },
   tapDmgFrac: 0.005,
   scanner: { bias: [1.5, 2, 3], preview: [1, 2, 3] },
@@ -190,8 +190,8 @@ const UPGRADES = [
     desc: l => `Travel time ${TUNING.travelTimes[l]}s → ${TUNING.travelTimes[l + 1]}s between rocks.`,
     cost: l => [{ iron: 40, ice: 30 }, { iron: 110, ice: 130, copper: 50 }, { iron: 240, ice: 320, copper: 150 }, { iron: 500, ice: 700, copper: 300, crystal: 120 }][l],
     req: () => lvl('lance') >= 1 || S.mined >= 4 },
-  { id: 'heatsink', max: 4, name: l => `Heat Sink ${ROMAN[l]}`, desc: l => `Heat build-up ${Math.round(100 * TUNING.heat.sinkMult ** l)}% → ${Math.round(100 * TUNING.heat.sinkMult ** (l + 1))}%; faster vent.`,
-    cost: l => scaleCost({ ice: 40, iron: 20 }, 1.9, l), req: () => (S.hints.overheatSeen && S.mined >= 3) || S.mined >= 5 },
+  { id: 'heatsink', max: 4, name: l => `Overdrive Core ${ROMAN[l]}`, desc: l => `Charge ${chargeSecs(l).toFixed(0)}s → ${chargeSecs(l + 1).toFixed(0)}s; blast ${Math.round(100 * blastFrac(l))}% → ${Math.round(100 * blastFrac(l + 1))}% of a rock.`,
+    cost: l => scaleCost({ ice: 40, iron: 20 }, 1.9, l), req: () => S.hints.vented || S.mined >= 5 },
   { id: 'laser', max: 1, name: () => 'Laser Cutter', desc: () => 'New tool. x1.5 speed on metallic asteroids.',
     cost: () => ({ iron: 80, ice: 30 }), req: () => S.seenMetallic, apply: () => S.tools.push('laser') },
   { id: 'sonic', max: 1, name: () => 'Sonic Resonator', desc: () => 'New tool. x2 speed on crystalline rocks.',
@@ -238,8 +238,9 @@ function availableUpgrades() {
 // Derived stats
 const travelTime = () => TUNING.travelTimes[lvl('thruster')];
 const dpsMult = () => 1 + TUNING.powerPerLevel * lvl('power');
-const heatGain = () => TUNING.heat.gainPerSec * Math.pow(TUNING.heat.sinkMult, lvl('heatsink')) * Math.pow(0.85, perk('cool'));
-const ventCdMax = () => Math.max(TUNING.heat.ventCdMin, TUNING.heat.ventCdBase - lvl('heatsink'));
+const heatGain = () => TUNING.heat.gainPerSec * (1 + TUNING.heat.coreRate * lvl('heatsink'));   // Overdrive charge per second of mining
+const chargeSecs = l => TUNING.heat.max / (TUNING.heat.gainPerSec * (1 + TUNING.heat.coreRate * l));
+const blastFrac = (l = lvl('heatsink')) => (TUNING.heat.blastFrac + TUNING.heat.blastPerCore * l) * (1 + 0.25 * perk('cool'));
 const scanBias = () => TUNING.scanner.bias[lvl('scantier')];
 const previewCount = () => TUNING.scanner.preview[lvl('scantier')];
 const toolMult = (tool, type) => TUNING.tools[tool].mult[type];
@@ -301,6 +302,7 @@ const sfx = {
     SFX.tone(1320, 0.5, 'sine', 0.04, null, 0.12); SFX.tone(1760, 0.5, 'sine', 0.03, null, 0.2);
   },
   vent: () => SFX.noise(0.6, 0.22, 3500, 'highpass'),
+  blast: () => { SFX.tone(70, 0.6, 'sawtooth', 0.1, 30); SFX.tone(420, 0.25, 'square', 0.04, 1200); SFX.noise(0.7, 0.25, 900, 'lowpass'); },
   overheat: () => { SFX.tone(220, 0.35, 'sawtooth', 0.07, 80); SFX.noise(0.4, 0.15, 2500, 'highpass'); },
   buy: () => { [523, 659, 784, 1047].forEach((f, i) => SFX.tone(f, 0.3, 'triangle', 0.07, null, i * 0.07)); },
   swap: () => { SFX.tone(170, 0.07, 'square', 0.05); SFX.noise(0.06, 0.12, 2200); },
@@ -590,14 +592,22 @@ function setScanner(id) {
   popup(SHIP.x, SHIP.y - 200, `${SCANNERS[id].name} scanner: steers asteroids after the preview`, SCANNERS[id].color, 14, 2.2);
   save();
 }
+// Overdrive: when the charge is full, a blast tears a big chunk off the rock and shakes loose extra ore.
 function vent() {
   if (G.scene !== 'play' || G.paused) return;
-  if (G.ventCd > 0 || G.heat < 5) { sfx.deny(); return; }
+  const a = G.ast;
+  if (G.heat < TUNING.heat.max || !a || G.phase !== 'mining') { sfx.deny(); return; }
   G.heat = 0; G.stall = 0;
-  G.ventCd = ventCdMax();
   S.hints.vented = true;
-  for (let i = 0; i < 18; i++) spawnParticle({ x: SHIP.x + rand(-40, 40), y: SHIP.y + 10, vx: rand(-130, 130), vy: rand(-30, 40), life: rand(0.6, 1.2), size: rand(6, 12), color: 'rgba(220,235,255,0.5)', kind: 'steam', drag: 1.5 });
-  sfx.vent();
+  const res = resOf(a), bonus = Math.max(1, Math.round(a.yield * TUNING.heat.blastOre));
+  addRes(res, bonus, AST.x, AST.y);
+  popup(AST.x, AST.y - astScale(a) - 30, `OVERDRIVE!  +${bonus}`, '#7fe0ff', 26, 1.4);
+  G.blast = { t: 0 };
+  a.flash = 1; a.wobble = 1.2;
+  addShake(12); G.hitstop = 0.12;
+  for (let i = 0; i < 50; i++) { const ang = rand(0, 6.283), sp = rand(200, 520); spawnParticle({ x: AST.x + Math.cos(ang) * astScale(a) * 0.6, y: AST.y + Math.sin(ang) * astScale(a) * 0.6, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: rand(0.3, 0.7), size: rand(2, 5), color: i % 3 ? '#bff2ff' : '#ffffff', kind: 'spark', drag: 2.5 }); }
+  sfx.blast();
+  damage(a.maxHp * blastFrac());
 }
 function hitWeak(w) {
   const a = G.ast;
@@ -667,7 +677,7 @@ function update(dt) {
   G.avail = availableUpgrades();
   if (!tutLive()) return;
   S.run.time += dt;
-  if (perk('autovent') && G.heat >= TUNING.heat.max * 0.9 && G.ventCd <= 0) vent();
+  if (perk('autovent') && G.heat >= TUNING.heat.max && G.phase === 'mining' && G.ast && G.ast.hp > G.ast.maxHp * 0.35) vent();   // Auto-Overdrive: only on rocks worth it
   if ((G.ctT = (G.ctT || 0) + dt) > 0.5) { G.ctT = 0; checkContracts(); }   // tutorial is explaining a panel: hold the action
   if (G.ventCd > 0) G.ventCd = Math.max(0, G.ventCd - dt);
   if (G.comboT > 0) G.comboT -= dt;
@@ -695,19 +705,10 @@ function updateMining(dt) {
   a.flash = Math.max(0, a.flash - dt * 4);
   a.wobble = Math.max(0, a.wobble - dt * 5);
   const H = TUNING.heat;
-  if (G.stall > 0) {
-    G.stall -= dt;
-    G.heat = Math.max(H.stallCoolTo, G.heat - ((H.max - H.stallCoolTo) / H.stallSec) * dt);
-    if (Math.random() < dt * 12) spawnParticle({ x: SHIP.x, y: SHIP.y - SHIP.k * 70 + rand(-6, 6), vx: rand(-20, 20), vy: rand(-70, -30), life: rand(0.6, 1), size: rand(5, 9), color: 'rgba(160,160,170,0.5)', kind: 'steam', drag: 1 });
-  } else {
-    G.heat += heatGain() * dt;
-    if (G.heat >= H.max) {
-      G.heat = H.max;
-      G.stall = H.stallSec;
-      S.hints.overheatSeen = true;
-      popup(SHIP.x, SHIP.y - 200, 'OVERHEATED', '#ff6a4d', 20, 1.2);
-      sfx.overheat();
-    }
+  {
+    const was = G.heat;
+    G.heat = Math.min(H.max, G.heat + heatGain() * dt);
+    if (was < H.max && G.heat >= H.max) { popup(SHIP.x, SHIP.y - 200, 'OVERDRIVE READY', '#7fe0ff', 18, 1.2); SFX.tone(880, 0.12, 'sine', 0.05); SFX.tone(1320, 0.16, 'sine', 0.04, null, 0.08); }
     damage(effDps(a) * dt);
     if (G.ast) updateMiningFx(dt);
     if (G.ast) updateAutofit(dt);
@@ -808,7 +809,6 @@ function drawDrones() {
 }
 function updateTravel(dt) {
   G.travelT += dt;
-  G.heat = Math.max(0, G.heat - TUNING.heat.travelCoolPerSec * dt);
   G.stall = 0;
   const eg = geom().engines[Math.floor(Math.random() * geom().engines.length)];
   const side = eg[4] === 'L';
@@ -864,7 +864,7 @@ function computeHint() {
   if (G.phase === 'mining' && G.ast) {
     if (G.ast.type === 'treasure') return `Treasure! Crack it in ${Math.max(0, G.ast.timeLeft).toFixed(0)}s for a jackpot. Click the weak spots!`;
     if (!S.hints.weakClicked && G.weak.length) return 'Click the glowing cracks for bonus ore!';
-    if (G.heat > 70 && G.stall <= 0 && !S.hints.vented) return 'Heat is rising! Press VENT (or Space) before the tool overheats.';
+    if (G.heat >= TUNING.heat.max && !S.hints.vented) return 'Overdrive is charged! Press Space (or the button) to blast the rock.';
     const type = G.ast.type, cur = toolMult(S.tool, type);
     const best = bestOwnedTool(type);
     if (toolMult(best, type) > cur && lvl('autofit')) return `Auto-Fitter: fitting the ${TUNING.tools[best].name} in ${Math.max(0, TUNING.autofitDelay[lvl('autofit') - 1] - G.autoT).toFixed(1)}s...`;
@@ -966,7 +966,7 @@ function renderTitle() {
   text('Mine random asteroids, match your tools to the rock, and rebuild your ship.', cx, 420, { size: 18, align: 'center', color: '#c9d2ea' });
   const pulse = 0.6 + 0.4 * Math.sin(G.time * 4);
   text(hadSave ? `Click to continue  ·  ${S.mined} asteroids mined` : 'Click to start', cx, 520, { size: 26, weight: 700, align: 'center', color: `rgba(91,227,138,${pulse})` });
-  text('Click weak spots  ·  click ship parts or press 1-4 to swap tools  ·  Space vents heat  ·  P pause  ·  M mute', cx, 590, { size: 16, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  text('Click weak spots  ·  click ship parts or press 1-4 to swap tools  ·  Space fires Overdrive  ·  P pause  ·  M mute', cx, 590, { size: 16, align: 'center', color: 'rgba(232,236,246,0.6)' });
 }
 
 function renderPlay() {
@@ -988,6 +988,7 @@ function renderPlay() {
   drawDrones();
   drawShip();
   drawParticles();
+  if (G.blast) { const k = G.blast.t / 0.45; if (k >= 1) G.blast = null; else { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = `rgba(127,224,255,${1 - k})`; ctx.lineWidth = 10 * (1 - k) + 2; ctx.beginPath(); ctx.arc(AST.x, AST.y, 40 + k * 260, 0, 6.283); ctx.stroke(); ctx.restore(); G.blast.t += 1 / 60; } }
   ctx.restore();
   if (G.phase === 'mining' && G.ast) drawAsteroidLabels();
   else if (G.next) {
@@ -1023,7 +1024,7 @@ function drawPause() {
   button(x, 396, w, 40, { label: `Sound: ${S.settings.sound ? 'On' : 'Off'}   [M]`, on: () => { S.settings.sound = !S.settings.sound; save(); } });
   button(x, 444, w, 40, { label: `Screen shake: ${S.settings.shake ? 'On' : 'Off'}`, on: () => { S.settings.shake = !S.settings.shake; save(); } });
   button(x, 492, w, 40, { label: 'Replay tutorial', on: () => { startTutorial(); } });
-  text('Controls: click weak spots · 1-4 swap tools · Space vents heat', cx, 560, { size: 12, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  text('Controls: click weak spots · 1-4 swap tools · Space fires Overdrive', cx, 560, { size: 12, align: 'center', color: 'rgba(232,236,246,0.6)' });
   button(x, 600, w, 40, {
     label: G.resetArm > 0 ? 'Click again to erase everything' : 'Reset save…', border: '#ff7a6a',
     on: () => { if (G.resetArm > 0) { resetGame(); G.paused = false; } else G.resetArm = 3; },
@@ -1452,7 +1453,7 @@ function drawShip() {
   const ink = '#15181f', gun = '#2b2f3a', gunLight = '#474d5c';
   const poly = pts => { ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); };
   const hk = clamp(G.heat / TUNING.heat.max, 0, 1);
-  const heatCol = () => `rgb(${90 + 160 * hk},${95 - 40 * hk},${110 - 80 * hk})`;
+  const heatCol = () => `rgb(${50 + 77 * hk},${60 + 164 * hk},${80 + 175 * hk})`;   // Overdrive charge: dark to cyan
   ctx.save();
   ctx.translate(SHIP.x, SHIP.y + bob);
   ctx.scale(SHIP.k, SHIP.k);
@@ -1660,7 +1661,7 @@ function drawLeftColumn() {
   text(`Tier ${t + 1} of ${HULLS.length} · ${h.turrets} turret${h.turrets > 1 ? 's' : ''}`, 28, by + 60, { size: 12, color: 'rgba(232,236,246,0.7)' });
   [
     `Thrusters: Mk ${ROMAN[lvl('thruster')]} of ${ROMAN[CAPS.thruster[t]]}`,
-    `Heat sinks: ${lvl('heatsink')} of ${CAPS.heatsink[t]}`,
+    `Overdrive cores: ${lvl('heatsink')} of ${CAPS.heatsink[t]}`,
     `Tool power: ${lvl('power')} of ${CAPS.power[t]}`,
     `Scanner: Mk ${ROMAN[lvl('scantier')]} of ${ROMAN[CAPS.scantier[t]]}`,
     `Drones: ${droneCount()} of ${CAPS.dronebay[t] + perk('drone')}`,
@@ -1762,23 +1763,19 @@ function drawHint() {
   text(G.hint, SHIP.x, TUNING.H - 28, { size: 16, weight: 600, align: 'center', color: '#ffe9a8' });
 }
 function drawHeatColumn() {
-  const hx = 660, hy = 712, hw = 204, hh = 22;
-  text(G.stall > 0 ? 'OVERHEATED: TOOL STALLED' : 'TOOL HEAT', hx, hy - 8, { size: 11, weight: 700, color: G.stall > 0 && Math.sin(G.time * 16) > 0 ? '#ff6a4d' : 'rgba(232,236,246,0.6)' });
+  const hx = 660, hy = 712, hw = 204, hh = 22, hk = G.heat / TUNING.heat.max, full = hk >= 1;
+  text('OVERDRIVE', hx, hy - 8, { size: 11, weight: 700, color: full ? '#7fe0ff' : 'rgba(232,236,246,0.65)' });
+  text(full ? 'READY' : `${Math.round(hk * 100)}%`, hx + hw, hy - 8, { size: 11, weight: 700, align: 'right', color: full ? '#7fe0ff' : 'rgba(232,236,246,0.7)' });
   rr(hx, hy, hw, hh, 6); ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fill();
-  const hk = G.heat / TUNING.heat.max;
-  text(`${Math.round(hk * 100)}%${hk >= 0.8 ? ' HOT' : ''}`, hx + hw, hy - 8, { size: 11, weight: 700, align: 'right', color: hk >= 0.8 ? '#ff9a8c' : 'rgba(232,236,246,0.7)' });
-  const hc = hk < 0.5 ? '#5be38a' : hk < 0.8 ? '#ffb347' : '#ff5a3c';
-  if (hk > 0.01) { rr(hx, hy, Math.max(8, hw * hk), hh, 6); ctx.fillStyle = hc; ctx.fill(); }
-  const vx = hx, vy = 748, vw = hw, vh = 58;
-  const ready = G.ventCd <= 0;
-  button(vx, vy, vw, vh, {
-    label: 'VENT  [Space]', sub: ready ? 'dump all heat' : `recharging ${G.ventCd.toFixed(1)}s`,
-    border: ready && G.heat > 60 ? '#8fdcff' : undefined, disabled: !ready, on: vent,
-  });
-  if (!ready) {
-    const k = G.ventCd / ventCdMax();
-    rr(vx, vy + vh - 4, vw * (1 - k), 4, 2); ctx.fillStyle = '#8fdcff'; ctx.fill();
+  if (hk > 0.01) {
+    const g = ctx.createLinearGradient(hx, 0, hx + hw, 0); g.addColorStop(0, '#2b6c8a'); g.addColorStop(1, '#7fe0ff');
+    rr(hx, hy, Math.max(8, hw * hk), hh, 6); ctx.fillStyle = g; ctx.fill();
+    if (full) { ctx.strokeStyle = `rgba(191,242,255,${0.5 + 0.5 * Math.sin(G.time * 6)})`; ctx.lineWidth = 2; rr(hx - 2, hy - 2, hw + 4, hh + 4, 8); ctx.stroke(); }
   }
+  button(hx, 748, hw, 58, {
+    label: 'OVERDRIVE  [Space]', sub: full ? (G.phase === 'mining' ? `blast ${Math.round(100 * blastFrac())}% off the rock` : 'ready for the next rock') : 'charging while you mine',
+    active: full && G.phase === 'mining', border: full ? '#7fe0ff' : undefined, disabled: !full, on: vent,
+  });
 }
 
 function drawPanel() {
@@ -1877,8 +1874,8 @@ const PERKS = [
   { id: 'lance', branch: 1, name: 'Spare Lance', max: 1, cost: [2], req: 'headstart', desc: () => 'Start every run with the Thermal Lance fitted.' },
   { id: 'shipwright', branch: 1, name: 'Guild Shipwright', max: 2, cost: [4, 7], req: 'lance', desc: () => 'New ships cost 15% less per level.' },
   { id: 'drone', branch: 1, name: 'Drone Pilot', max: 1, cost: [6], req: 'shipwright', desc: () => 'One extra mining drone on every hull, from the very first rock.' },
-  { id: 'cool', branch: 2, name: 'Cool Running', max: 2, cost: [2, 4], desc: () => 'Heat builds 15% slower per level.' },
-  { id: 'autovent', branch: 2, name: 'Auto-Vent', max: 1, cost: [4], req: 'cool', desc: () => 'Vents heat automatically at 90%.' },
+  { id: 'cool', branch: 2, name: 'Bigger Blast', max: 2, cost: [2, 4], desc: () => 'Overdrive blasts hit 25% harder per level.' },
+  { id: 'autovent', branch: 2, name: 'Auto-Overdrive', max: 1, cost: [4], req: 'cool', desc: () => 'Fires Overdrive by itself when it\'s full and the rock is worth it.' },
   { id: 'thrust', branch: 2, name: 'Jump Engines', max: 1, cost: [4], req: 'autovent', desc: () => 'Start each run with Thrusters Mk II already fitted.' },
 ];
 const HEAD_START = [null, { iron: 60, ice: 60 }, { iron: 150, ice: 150, copper: 40 }, { iron: 300, ice: 300, copper: 120 }];
@@ -2090,8 +2087,8 @@ const TUT = [
     body: 'Click a card to buy it. BUY NEXT marks the best pick, and the bar at the top tracks your progress toward it.' },
   { rect: () => { const r = rectToScreen(shipHotspots().tool); return { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 16 }; }, title: 'Swap tools',
     body: 'Click your turrets or press 1-4. Each tool is FAST on some rocks and SLOW on others, so match it to the rock.' },
-  { rect: () => ({ x: 650, y: 688, w: 224, h: 128 }), title: 'Watch the heat',
-    body: 'Mining heats your tools. At 100% they stall. Press Space or click Vent to dump the heat.' },
+  { rect: () => ({ x: 650, y: 688, w: 224, h: 128 }), title: 'Overdrive',
+    body: 'Mining charges Overdrive. When the bar is full, press Space or click the button to blast a big chunk off the rock for extra ore.' },
   { rect: () => ({ x: 8, y: 134, w: 212, h: 160 + previewCount() * 58 + 40 }), title: 'Plan ahead',
     body: 'See the next rocks and the best tool for each. Your ship card shows how far every upgrade can go on this hull.' },
   { rect: null, title: 'You\'re set', body: 'Mine, upgrade and work your way up to bigger ships. Replay this tour anytime from the pause menu (P).', last: true },
