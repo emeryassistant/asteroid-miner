@@ -177,12 +177,12 @@ const geom = () => HULL_GEOM[hullTier()];
 // =====================================================================
 const UPGRADES = [
   { id: 'hull', max: 3, hull: true, name: l => `New ship: ${HULLS[l + 1].name}`, desc: l => HULLS[l + 1].desc,
-    cost: l => [{ iron: 120, ice: 90, copper: 70 }, { iron: 260, ice: 180, copper: 160, crystal: 120 }, { iron: 900, ice: 600, copper: 550, crystal: 300 }][l], req: () => S.mined >= 6 },
+    cost: l => [{ iron: 115, ice: 100, copper: 70 }, { iron: 235, ice: 250, copper: 160, crystal: 120 }, { iron: 790, ice: 1000, copper: 550, crystal: 360 }][l], req: () => S.mined >= 6 },
   { id: 'lance', max: 1, name: () => 'Thermal Lance', desc: () => 'New tool. x1.5 speed on icy asteroids.',
     cost: () => ({ iron: 30 }), req: () => true, apply: () => S.tools.push('lance') },
   { id: 'thruster', max: 5, name: l => `Thrusters Mk ${ROMAN[l + 1]}`,
     desc: l => `Travel time ${TUNING.travelTimes[l]}s to ${TUNING.travelTimes[l + 1]}s.`,
-    cost: l => [{ iron: 25, ice: 10 }, { iron: 60, ice: 30 }, { iron: 90, ice: 45, copper: 30 }, { iron: 160, ice: 85, copper: 65 }, { iron: 400, ice: 220, copper: 180 }][l],
+    cost: l => [{ iron: 25, ice: 10 }, { iron: 55, ice: 40 }, { iron: 80, ice: 60, copper: 30 }, { iron: 140, ice: 120, copper: 65 }, { iron: 345, ice: 335, copper: 180 }][l],
     req: () => lvl('lance') >= 1 || S.mined >= 4 },
   { id: 'heatsink', max: 4, name: l => `Heat Sink ${ROMAN[l]}`, desc: () => 'Heat builds 20% slower; vent recharges faster.',
     cost: l => scaleCost({ ice: 40, iron: 20 }, 1.9, l), req: () => (S.hints.overheatSeen && S.mined >= 3) || S.mined >= 5 },
@@ -191,27 +191,27 @@ const UPGRADES = [
   { id: 'sonic', max: 1, name: () => 'Sonic Resonator', desc: () => 'New tool. x2 speed on crystalline rocks.',
     cost: () => ({ iron: 120, ice: 100, copper: 90 }), req: () => S.seenCrystal, apply: () => S.tools.push('sonic') },
   { id: 'prism', max: 1, name: () => 'Prism Scanner', desc: () => 'Find more crystalline rocks (crystal).',
-    cost: () => ({ iron: 120, copper: 60, crystal: 15 }), minHull: 1, req: () => S.seenCrystal, apply: () => S.scanners.push('prism') },
+    cost: () => ({ iron: 105, ice: 35, copper: 60, crystal: 15 }), minHull: 1, req: () => S.seenCrystal, apply: () => S.scanners.push('prism') },
   { id: 'survey', max: 3, name: l => `Survey Array ${ROMAN[l]}`, desc: () => 'More rich veins and more large asteroids.',
-    cost: l => [{ iron: 80, ice: 40, copper: 30 }, { iron: 120, ice: 100, copper: 90, crystal: 20 }, { iron: 450, ice: 260, copper: 240, crystal: 80 }][l], req: () => S.mined >= 9 },
+    cost: l => [{ iron: 75, ice: 50, copper: 30 }, { iron: 110, ice: 125, copper: 90, crystal: 25 }, { iron: 390, ice: 390, copper: 240, crystal: 100 }][l], req: () => S.mined >= 9 },
   { id: 'dronebay', max: 4, name: l => `Mining Drone ${ROMAN[l]}`, desc: () => 'Adds a drone that mines and pops weak spots.',
-    cost: l => [{ iron: 120, ice: 80, copper: 80, crystal: 20 }, { iron: 280, ice: 180, copper: 180, crystal: 60 }, { iron: 480, ice: 300, copper: 300, crystal: 110 }, { iron: 900, ice: 600, copper: 600, crystal: 250 }][l], req: () => S.mined >= 10 },
+    cost: l => [{ iron: 110, ice: 95, copper: 80, crystal: 20 }, { iron: 245, ice: 240, copper: 180, crystal: 70 }, { iron: 420, ice: 410, copper: 300, crystal: 130 }, { iron: 790, ice: 850, copper: 600, crystal: 300 }][l], req: () => S.mined >= 10 },
   { id: 'dronetune', max: 2, name: l => `Drone Upgrade ${ROMAN[l]}`, desc: () => 'Drones mine harder and zap weak spots more often.',
-    cost: l => [{ iron: 200, copper: 150, crystal: 40 }, { iron: 450, copper: 350, crystal: 120 }][l], req: () => lvl('dronebay') >= 1 },
+    cost: l => [{ iron: 175, ice: 75, copper: 150, crystal: 50 }, { iron: 390, ice: 225, copper: 350, crystal: 150 }][l], req: () => lvl('dronebay') >= 1 },
   { id: 'power', max: 8, name: l => `Tool Power ${ROMAN[l]}`, desc: () => '+25% mining speed for every tool.',
-    cost: l => scaleCost({ iron: 40, copper: 14 }, 1.7, l), req: () => S.seenMetallic },
+    cost: l => scaleCost({ iron: 35, ice: 12, copper: 14 }, 1.7, l), req: () => S.seenMetallic },
   { id: 'sensor', max: 2, name: l => `Weak-Spot Sensor ${ROMAN[l]}`, desc: () => 'Weak spots appear more often and hit harder.',
-    cost: l => [{ iron: 60, copper: 40 }, { iron: 180, copper: 120, ice: 100 }][l], req: () => S.mined >= 7 },
+    cost: l => [{ iron: 55, ice: 15, copper: 40 }, { iron: 155, copper: 120, ice: 160 }][l], req: () => S.mined >= 7 },
   { id: 'ferrous', max: 1, name: () => 'Ferrous Scanner', desc: () => 'More rocky and metallic rocks (iron, copper).',
-    cost: () => ({ iron: 60, copper: 15 }), minHull: 1, req: () => S.mined >= 8, apply: () => S.scanners.push('ferrous') },
+    cost: () => ({ iron: 50, ice: 20, copper: 15 }), minHull: 1, req: () => S.mined >= 8, apply: () => S.scanners.push('ferrous') },
   { id: 'cryo', max: 1, name: () => 'Cryo Scanner', desc: () => 'Find more icy asteroids (ice).',
     cost: () => ({ ice: 60, iron: 30 }), minHull: 1, req: () => S.mined >= 8, apply: () => S.scanners.push('cryo') },
   { id: 'autofit', max: 2, name: l => `Auto-Fitter ${ROMAN[l]}`,
     desc: l => `Fits the best tool ${TUNING.autofitDelay[l]}s after reaching a rock.`,
-    cost: l => [{ iron: 120, ice: 110, copper: 100, crystal: 25 }, { iron: 700, ice: 450, copper: 450, crystal: 150 }][l], req: () => S.tools.includes('laser') && S.mined >= 10 },
+    cost: l => [{ iron: 110, ice: 125, copper: 100, crystal: 30 }, { iron: 600, ice: 650, copper: 450, crystal: 185 }][l], req: () => S.tools.includes('laser') && S.mined >= 10 },
   { id: 'scantier', max: 2, name: l => `Scanner Mk ${ROMAN[l + 1]}`,
     desc: l => `Scanner bias x${TUNING.scanner.bias[l + 1]}; see ${TUNING.scanner.preview[l + 1]} asteroids ahead.`,
-    cost: l => [{ iron: 110, copper: 45, ice: 60 }, { iron: 350, copper: 150, ice: 200 }][l], req: () => S.scanners.length > 1 },
+    cost: l => [{ iron: 100, copper: 45, ice: 75 }, { iron: 300, copper: 150, ice: 310, crystal: 30 }][l], req: () => S.scanners.length > 1 },
 ];
 function availableUpgrades() {
   // locked = index of the hull needed for the next level (0 = can buy now)
@@ -580,6 +580,7 @@ function vent() {
 }
 function hitWeak(w) {
   const a = G.ast;
+  if (G.tut && G.tut.step === 1) setTimeout(tutNext, 450);   // let the hit land before moving on
   G.weak.splice(G.weak.indexOf(w), 1);
   G.combo = G.comboT > 0 ? G.combo + 1 : 1;
   G.comboT = 4;
@@ -614,6 +615,7 @@ function resetGame() {
   initRuntime();
   G.scene = 'play';
   save();
+  startTutorial();
 }
 
 // =====================================================================
@@ -641,6 +643,7 @@ function update(dt) {
   if (G.resetArm > 0) G.resetArm -= dt;   // ticks while paused too: the reset button lives on the pause screen
   if (G.scene !== 'play' || G.paused) return;
   G.avail = availableUpgrades();
+  if (!tutLive()) return;   // tutorial is explaining a panel: hold the action
   if (G.ventCd > 0) G.ventCd = Math.max(0, G.ventCd - dt);
   if (G.comboT > 0) G.comboT -= dt;
   updateDrones(dt);
@@ -962,6 +965,7 @@ function renderPlay() {
   drawHint();
   drawPanel();
   drawPicker();
+  drawTutorial();
   if (G.paused) drawPause();
 }
 
@@ -975,7 +979,8 @@ function drawPause() {
   text('SETTINGS', x, 384, { size: 11, weight: 700, color: 'rgba(232,236,246,0.6)' });
   button(x, 396, w, 40, { label: `Sound: ${S.settings.sound ? 'On' : 'Off'}   [M]`, on: () => { S.settings.sound = !S.settings.sound; save(); } });
   button(x, 444, w, 40, { label: `Screen shake: ${S.settings.shake ? 'On' : 'Off'}`, on: () => { S.settings.shake = !S.settings.shake; save(); } });
-  text('Controls: click weak spots · 1-4 swap tools · Space vents heat', cx, 524, { size: 12, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  button(x, 492, w, 40, { label: 'Replay tutorial', on: () => { startTutorial(); } });
+  text('Controls: click weak spots · 1-4 swap tools · Space vents heat', cx, 560, { size: 12, align: 'center', color: 'rgba(232,236,246,0.6)' });
   button(x, 600, w, 40, {
     label: G.resetArm > 0 ? 'Click again to erase everything' : 'Reset save…', border: '#ff7a6a',
     on: () => { if (G.resetArm > 0) { resetGame(); G.paused = false; } else G.resetArm = 3; },
@@ -1691,7 +1696,7 @@ function drawGoal() {
   });
 }
 function drawHint() {
-  if (!G.hint) return;
+  if (!G.hint || G.tut) return;
   font(16, 600);
   const w = ctx.measureText(G.hint).width + 32;
   rr(SHIP.x - w / 2, TUNING.H - 50, w, 32, 16);
@@ -1783,6 +1788,89 @@ function drawPanel() {
 }
 
 // =====================================================================
+// Tutorial: a short spotlight tour on the first run. Teaches by doing where it can (click a weak spot),
+// freezes the action while it explains the panels, is always skippable, and replays from the pause screen.
+// =====================================================================
+const TUT = [
+  { live: true, rect: () => astRect(), title: 'Your ship mines on its own',
+    body: 'Your turrets cut the asteroid above you automatically. When it breaks, its ore is yours.' },
+  { live: true, rect: () => astRect(), title: 'Click the weak spots',
+    body: 'Glowing spots pop up on the rock. Click one now: it deals big bonus damage and drops extra ore.', wait: 'Click a weak spot, or press Next' },
+  { rect: () => ({ x: 0, y: 0, w: 570, h: 52 }), title: 'Your ore',
+    body: 'Every rock type gives a different ore. New ores unlock as you discover new kinds of rock.' },
+  { rect: () => ({ x: TUNING.PLAY_W, y: 53, w: 320, h: TUNING.H - 53 }), title: 'Spend ore on upgrades',
+    body: 'Click a card to buy it. BUY NEXT marks the best pick, and the bar at the top tracks your progress toward it.' },
+  { rect: () => { const r = rectToScreen(shipHotspots().tool); return { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 16 }; }, title: 'Swap tools',
+    body: 'Click your turrets or press 1-4. Each tool is FAST on some rocks and SLOW on others, so match it to the rock.' },
+  { rect: () => ({ x: 650, y: 688, w: 224, h: 128 }), title: 'Watch the heat',
+    body: 'Mining heats your tools. At 100% they stall. Press Space or click Vent to dump the heat.' },
+  { rect: () => ({ x: 8, y: 134, w: 212, h: 160 + previewCount() * 58 + 40 }), title: 'Plan ahead',
+    body: 'See the next rocks and the best tool for each. Your ship card shows how far every upgrade can go on this hull.' },
+  { rect: null, title: 'You\'re set', body: 'Mine, upgrade and work your way up to bigger ships. Replay this tour anytime from the pause menu (P).', last: true },
+];
+function rrPath(x, y, w, h, r) {   // rounded rect added to the current path (no beginPath), for cut-outs
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+}
+function astRect() { const r = (G.ast ? astScale(G.ast) : 110) * G.zoom + 24, c = toScreen(AST.x, AST.y); return { x: c.x - r, y: c.y - r, w: r * 2, h: r * 2, round: true }; }
+function startTutorial() { G.tut = { step: 0, t: 0 }; G.picker = null; G.paused = false; }
+function tutNext() {
+  if (!G.tut) return;
+  sfx.click();
+  if (G.tut.step >= TUT.length - 1) return endTutorial();
+  G.tut.step++; G.tut.t = 0;
+}
+function endTutorial() { G.tut = null; S.hints.tutDone = true; save(); }
+const tutLive = () => !G.tut || !!TUT[G.tut.step].live;
+function drawTutorial() {
+  if (!G.tut) return;
+  G.tut.t += 1 / 60;
+  const st = TUT[G.tut.step], r = st.rect ? st.rect() : null, k = Math.min(1, G.tut.t / 0.2);   // 200 ms fade-in
+  G.tutRect = r;
+  // dim everything except the spotlight
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, TUNING.W, TUNING.H);
+  if (r) { if (r.round) { ctx.moveTo(r.x + r.w, r.y + r.h / 2); ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, 6.283, true); } else rrPath(r.x, r.y, r.w, r.h, 10); }
+  ctx.fillStyle = `rgba(4,5,12,${0.68 * k})`; ctx.fill('evenodd');
+  if (r) {
+    ctx.strokeStyle = `rgba(255,226,122,${0.6 + 0.4 * Math.sin(G.time * 4)})`; ctx.lineWidth = 2;
+    ctx.beginPath(); if (r.round) ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, 6.283); else rr(r.x, r.y, r.w, r.h, 10); ctx.stroke();
+  }
+  ctx.restore();
+  // the card: below the spotlight if there's room, else above, else beside; always on screen
+  const w = 360, h = 156;
+  let x, y;
+  if (!r) { x = (TUNING.W - w) / 2; y = (TUNING.H - h) / 2; }
+  else if (r.y + r.h + 16 + h < TUNING.H - 8) { x = r.x + r.w / 2 - w / 2; y = r.y + r.h + 16; }
+  else if (r.y - 16 - h > 60) { x = r.x + r.w / 2 - w / 2; y = r.y - 16 - h; }
+  else { x = r.x > TUNING.W / 2 ? r.x - w - 16 : r.x + r.w + 16; y = r.y + r.h / 2 - h / 2; }
+  x = clamp(x, 8, TUNING.W - w - 8); y = clamp(y, 60, TUNING.H - h - 8);
+  ctx.globalAlpha = k;
+  rr(x, y, w, h, 12); ctx.fillStyle = 'rgba(14,17,34,0.98)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,226,122,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
+  text(`${G.tut.step + 1} / ${TUT.length}`, x + w - 16, y + 26, { size: 12, align: 'right', color: 'rgba(232,236,246,0.6)' });
+  text(st.title, x + 16, y + 28, { size: 18, weight: 700, color: '#ffe9a8' });
+  // wrap the body to the card (about 50 characters a line)
+  font(14, 400);
+  const words = st.body.split(' '), lines = [''];
+  for (const wd of words) { const t = lines[lines.length - 1] ? lines[lines.length - 1] + ' ' + wd : wd; if (ctx.measureText(t).width > w - 32) lines.push(wd); else lines[lines.length - 1] = t; }
+  lines.forEach((ln, i) => text(ln, x + 16, y + 54 + i * 20, { size: 14, color: '#e8ecf6' }));
+  if (st.wait) text(st.wait, x + 16, y + 54 + lines.length * 20 + 2, { size: 12, weight: 600, color: 'rgba(255,226,122,0.85)' });
+  ctx.globalAlpha = 1;
+  G.tutButtons = [];
+  const bw = st.last ? 140 : 96;
+  button(x + w - bw - 12, y + h - 48, bw, 36, { label: st.last ? 'Start mining' : 'Next  →', active: true, on: tutNext });
+  G.tutButtons.push(G.buttons.pop());
+  if (!st.last) {
+    const sx = x + 12;
+    button(sx, y + h - 48, 88, 36, { label: 'Skip tour', on: () => { sfx.click(); endTutorial(); } });
+    G.tutButtons.push(G.buttons.pop());
+  }
+}
+
+// =====================================================================
 // 12. Input
 // =====================================================================
 function toVirtual(e) {
@@ -1799,10 +1887,16 @@ canvas.addEventListener('pointerdown', e => {
   SFX.unlock();
   const p = toVirtual(e);
   G.mouse = p;
-  if (G.scene === 'title') { G.scene = 'play'; sfx.click(); return; }
+  if (G.scene === 'title') { G.scene = 'play'; sfx.click(); if (!S.hints.tutDone && S.mined === 0) startTutorial(); return; }
   if (G.paused) {
     for (let i = G.buttons.length - 1; i >= 0; i--) { const b = G.buttons[i]; if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; } }
     return;   // clicks outside the buttons do nothing, so a stray click can't resume mid-thought
+  }
+  if (G.tut) {
+    for (const b of G.tutButtons || []) if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; }
+    const r = G.tutRect;
+    const inside = r && (r.round ? Math.hypot(p.x - (r.x + r.w / 2), p.y - (r.y + r.h / 2)) <= r.w / 2 : pointIn(p, r.x, r.y, r.w, r.h));
+    if (!inside) return;
   }
   for (let i = G.buttons.length - 1; i >= 0; i--) {   // last drawn = on top
     const b = G.buttons[i];
@@ -1820,7 +1914,11 @@ canvas.addEventListener('pointerdown', e => {
 window.addEventListener('keydown', e => {
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   SFX.unlock();
-  if (G.scene === 'title') { if (e.code === 'Space' || e.code === 'Enter') G.scene = 'play'; return; }
+  if (G.scene === 'title') { if (e.code === 'Space' || e.code === 'Enter') { G.scene = 'play'; if (!S.hints.tutDone && S.mined === 0) startTutorial(); } return; }
+  if (G.tut && !G.paused) {
+    if (e.code === 'Enter' || e.code === 'ArrowRight') { tutNext(); return; }
+    if (e.code === 'Escape') { endTutorial(); return; }
+  }
   if (e.code === 'Escape' && G.picker) { G.picker = null; return; }
   if (e.code === 'KeyP' || e.code === 'Escape') { G.paused = !G.paused; return; }
   if (e.code === 'Backquote') { G.debug = !G.debug; return; }
