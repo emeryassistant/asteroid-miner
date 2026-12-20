@@ -140,6 +140,8 @@ function newSave() {
     mined: 0, seenMetallic: false, seenCrystal: false,
     hints: {},
     settings: { sound: true, shake: true },
+    meta: { jumps: 0, sector: 1, charters: 0, totalCharters: 0, perks: {}, bestTime: null },
+    run: newRun(),
   };
 }
 function load() {
@@ -153,6 +155,8 @@ function load() {
     s.res = Object.assign(newSave().res, d.res);
     s.settings = Object.assign(newSave().settings, d.settings);
     s.hints = d.hints || {};
+    s.meta = Object.assign(newSave().meta, d.meta); s.meta.perks = (d.meta && d.meta.perks) || {};
+    s.run = Object.assign(newRun(), d.run);
     if (!('hull' in s.up)) {   // saves from before hulls existed: keep their upgrades by granting the hull that fits them
       const over = Object.keys(CAPS).some(k => (s.up[k] || 0) > CAPS[k][0]) || s.scanners.length > 1;
       if (over) s.up.hull = 1;
@@ -222,7 +226,9 @@ function availableUpgrades() {
     let locked = 0;
     if ((u.minHull || 0) > t) locked = u.minHull;
     else if (CAPS[u.id] && l >= CAPS[u.id][t]) locked = CAPS[u.id].findIndex(c => c > l);
-    items.push({ u, l, cost: u.cost(l), name: u.name(l), desc: u.desc(l), locked });
+    let cost = u.cost(l);
+    if (u.hull && perk('shipwright')) cost = Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, Math.round(v * (1 - 0.15 * perk('shipwright')))]));
+    items.push({ u, l, cost, name: u.name(l), desc: u.desc(l), locked });
   }
   return items.sort((a, b) => (a.locked - b.locked) || (costTotal(a.cost) - costTotal(b.cost)));
 }
@@ -230,13 +236,13 @@ function availableUpgrades() {
 // Derived stats
 const travelTime = () => TUNING.travelTimes[lvl('thruster')];
 const dpsMult = () => 1 + TUNING.powerPerLevel * lvl('power');
-const heatGain = () => TUNING.heat.gainPerSec * Math.pow(TUNING.heat.sinkMult, lvl('heatsink'));
+const heatGain = () => TUNING.heat.gainPerSec * Math.pow(TUNING.heat.sinkMult, lvl('heatsink')) * Math.pow(0.85, perk('cool'));
 const ventCdMax = () => Math.max(TUNING.heat.ventCdMin, TUNING.heat.ventCdBase - lvl('heatsink'));
 const scanBias = () => TUNING.scanner.bias[lvl('scantier')];
 const previewCount = () => TUNING.scanner.preview[lvl('scantier')];
 const toolMult = (tool, type) => TUNING.tools[tool].mult[type];
 const bestOwnedTool = type => S.tools.reduce((b, t) => (toolMult(t, type) > toolMult(b, type) ? t : b), S.tools[0]);
-const effDps = a => Math.max(TUNING.baseDps * toolMult(S.tool, a.type) * HULLS[hullTier()].turrets * (HULLS[hullTier()].turretPower || 1), a.maxHp / TUNING.timeCapSec) * dpsMult() * (1 + (0.1 + 0.06 * lvl('dronetune')) * lvl('dronebay'));
+const effDps = a => Math.max(TUNING.baseDps * toolMult(S.tool, a.type) * HULLS[hullTier()].turrets * (HULLS[hullTier()].turretPower || 1), a.maxHp / TUNING.timeCapSec) * dpsMult() * (1 + (0.1 + 0.06 * lvl('dronetune')) * droneCount());
 
 // =====================================================================
 // 5. Audio (Web Audio, generated sounds; unlocked on first click)
@@ -336,7 +342,7 @@ function genAsteroid() {
   G.sinceTreasure++;
   if (G.forceCrystal) {
     G.forceCrystal = false; type = 'crystalline'; size = 'M';
-  } else if (i >= TR.fromSpawn && G.sinceTreasure >= TR.minGap && (Math.random() < TR.chance || G.sinceTreasure >= TR.maxGap)) {
+  } else if (i >= TR.fromSpawn && G.sinceTreasure >= TR.minGap && (Math.random() < TR.chance * (1 + 0.4 * perk('magnet')) || G.sinceTreasure >= TR.maxGap - 3 * perk('magnet'))) {
     G.sinceTreasure = 0; type = 'treasure'; size = 'L';
   } else if (i < SCRIPT.length) {
     [type, size, rich = false] = SCRIPT[i];
@@ -359,13 +365,13 @@ function genAsteroid() {
   if (type === 'treasure') {   // tough enough that you need to click weak spots to crack it in time
     const hp = TUNING.sizes.M.hp * H.hpMult * 1.3;
     return {
-      type, size, rich: false, maxHp: hp, hp, r: sz.r * rM, yield: Math.round(TUNING.sizes.M.yield * H.yieldMult * TUNING.treasure.yieldMult), given: 0, chunk: 0,
+      type, size, rich: false, maxHp: hp, hp, r: sz.r * rM, yield: Math.round(TUNING.sizes.M.yield * H.yieldMult * TUNING.treasure.yieldMult * (1 + 0.15 * perk('claims'))), given: 0, chunk: 0,
       pts, craters, veins, cracks: [], rot: rand(0, 6.283), spin: rand(-0.15, 0.15), flash: 0, wobble: 0, timeLeft: TUNING.treasure.time,
     };
   }
   return {
     type, size, rich, maxHp: sz.hp * H.hpMult, hp: sz.hp * H.hpMult, r: sz.r * rM,
-    yield: Math.round(sz.yield * H.yieldMult * (rich ? TUNING.richMult : 1)), given: 0, chunk: 0,
+    yield: Math.round(sz.yield * H.yieldMult * (rich ? TUNING.richMult : 1) * (1 + 0.15 * perk('claims'))), given: 0, chunk: 0,
     pts, craters, veins, cracks: [], rot: rand(0, 6.283), spin: rand(-0.15, 0.15), flash: 0, wobble: 0,
   };
 }
@@ -485,6 +491,13 @@ function shatter(a) {
   addShake(TUNING.juice.shakeShatter);
   G.hitstop = 0.1;
   if (a.type === 'treasure') sfx.buy(); else sfx.shatter(a.type);
+  if (a.type === 'treasure') S.run.treasures++;
+  if (a.type === 'crystalline') S.run.crystals++;
+  if (a.rich) S.run.rich++;
+  if (perk('salvage') && a.type !== 'treasure') {   // Salvage Rig: a cut of some other known ore
+    const ks = ['iron', 'ice', 'copper', 'crystal'].filter(k => k !== res && (k !== 'copper' || S.seenMetallic) && (k !== 'crystal' || S.seenCrystal));
+    if (ks.length) addRes(ks[Math.floor(Math.random() * ks.length)], Math.ceil(a.yield * 0.15), AST.x, AST.y);
+  }
   S.mined++;
   save();
   startTravel();
@@ -516,6 +529,7 @@ function arrive() {
 // =====================================================================
 function addRes(res, n, wx, wy) {
   S.res[res] += n;
+  S.run.value += n * ORE_VALUE[res];
   const { x, y } = toScreen(wx, wy);
   const k = Math.min(n, 6);
   let left = n;
@@ -531,6 +545,8 @@ function buy(item) {
   for (const k in item.cost) { S.res[k] -= item.cost[k]; G.disp[k] -= item.cost[k]; }
   S.up[item.u.id] = item.l + 1;
   if (item.u.apply) item.u.apply();
+  if (item.u.hull) S.run.hullAt[hullTier()] = S.run.time;
+  if (item.u.id === 'dronebay') S.run.droneBought = true;
   if (item.u.hull) {   // a new ship: richer fields from the next asteroid on
     G.queue = [];
     if (!S.seenCrystal) G.forceCrystal = true;   // the Excavator's first discovery
@@ -584,7 +600,8 @@ function hitWeak(w) {
   G.weak.splice(G.weak.indexOf(w), 1);
   G.combo = G.comboT > 0 ? G.combo + 1 : 1;
   G.comboT = 4;
-  const bonus = Math.ceil(a.yield * TUNING.weak.bonusYield);
+  const bonus = Math.ceil(a.yield * TUNING.weak.bonusYield * (1 + 0.3 * perk('precision')));
+  S.run.weak++; S.run.bestCombo = Math.max(S.run.bestCombo, G.combo);
   const wx = AST.x + w.ox, wy = AST.y + w.oy;
   addRes(resOf(a), bonus, wx, wy);
   for (let i = 0; i < 26; i++) {
@@ -598,7 +615,7 @@ function hitWeak(w) {
   addShake(TUNING.juice.shakeWeak);
   S.hints.weakClicked = true;
   sfx.weak(G.combo);
-  damage(a.maxHp * (TUNING.weak.bonusDmg + TUNING.weak.bonusDmgPerSensor * lvl('sensor')));
+  damage(a.maxHp * (TUNING.weak.bonusDmg + TUNING.weak.bonusDmgPerSensor * lvl('sensor')) * (1 + 0.3 * perk('precision')));
 }
 function tapAsteroid(x, y) {
   const a = G.ast;
@@ -641,9 +658,12 @@ function update(dt) {
   G.time += dt;
   updateStars(dt);
   if (G.resetArm > 0) G.resetArm -= dt;   // ticks while paused too: the reset button lives on the pause screen
-  if (G.scene !== 'play' || G.paused) return;
+  if (G.scene !== 'play' || G.paused || G.perks || G.jumpConfirm) return;
   G.avail = availableUpgrades();
-  if (!tutLive()) return;   // tutorial is explaining a panel: hold the action
+  if (!tutLive()) return;
+  S.run.time += dt;
+  if (perk('autovent') && G.heat >= TUNING.heat.max * 0.9 && G.ventCd <= 0) vent();
+  if ((G.ctT = (G.ctT || 0) + dt) > 0.5) { G.ctT = 0; checkContracts(); }   // tutorial is explaining a panel: hold the action
   if (G.ventCd > 0) G.ventCd = Math.max(0, G.ventCd - dt);
   if (G.comboT > 0) G.comboT -= dt;
   updateDrones(dt);
@@ -719,7 +739,7 @@ function updateAutofit(dt) {
 }
 // ---- Mining drones (Leviathan): orbit the rock while mining, fly beside the ship while travelling
 function updateDrones(dt) {
-  const n = lvl('dronebay');
+  const n = droneCount();
   while (G.drones.length < n) G.drones.push({ x: SHIP.x, y: SHIP.y, ang: G.drones.length * 1.571, zap: 0 });
   if (G.drones.length > n) G.drones.length = n;
   G.drones.forEach((d, i) => {
@@ -729,7 +749,7 @@ function updateDrones(dt) {
       const s = astScale(G.ast);
       tx = AST.x + Math.cos(d.ang) * (s + 46); ty = AST.y + Math.sin(d.ang) * (s * 0.8 + 34);
     } else {
-      tx = SHIP.x + [-120, 120, -40, 40][i]; ty = SHIP.y - [110, 110, 170, 170][i] + Math.sin(G.time * 2 + i) * 6;
+      tx = SHIP.x + [-120, 120, -40, 40, 0][i]; ty = SHIP.y - [110, 110, 170, 170, 220][i] + Math.sin(G.time * 2 + i) * 6;
     }
     d.x += (tx - d.x) * Math.min(1, dt * 3); d.y += (ty - d.y) * Math.min(1, dt * 3);
     d.zap = Math.max(0, d.zap - dt);
@@ -966,6 +986,8 @@ function renderPlay() {
   drawPanel();
   drawPicker();
   drawTutorial();
+  if (G.jumpConfirm) drawJumpConfirm();
+  if (G.perks) drawPerks();
   if (G.paused) drawPause();
 }
 
@@ -1579,10 +1601,14 @@ function drawTopBar() {
     ctx.fillStyle = known ? RES[k].color : '#444b5c';
     ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(9, 0); ctx.lineTo(0, 9); ctx.lineTo(-9, 0); ctx.closePath(); ctx.fill();
     ctx.restore();
-    text(known ? `${RES[k].name}  ${Math.floor(G.disp[k])}` : '???', p.x + 18, p.y + 6, { size: 16, weight: 600, color: known ? '#e8ecf6' : '#7a8090' });
+    text(known ? `${RES[k].name}  ${Math.max(0, Math.floor(G.disp[k]))}` : '???', p.x + 18, p.y + 6, { size: 16, weight: 600, color: known ? '#e8ecf6' : '#7a8090' });
   }
-  button(590, 10, 104, 32, { label: `Sound: ${S.settings.sound ? 'On' : 'Off'}`, size: 14, on: () => { S.settings.sound = !S.settings.sound; save(); } });
-  button(702, 10, 104, 32, { label: `Shake: ${S.settings.shake ? 'On' : 'Off'}`, size: 14, on: () => { S.settings.shake = !S.settings.shake; save(); } });
+  text(`Sector ${S.meta.sector}`, 596, 32, { size: 14, weight: 700, color: S.meta.jumps ? CHARTER : 'rgba(232,236,246,0.7)' });
+  if (S.meta.jumps > 0 || S.meta.charters > 0) {
+    button(682, 10, 124, 32, { label: '', on: () => { G.perks = { afterJump: false }; sfx.click(); } });
+    charterIcon(700, 26, 7);
+    text(`Perks · ${S.meta.charters}`, 714, 31, { size: 14, weight: 600 });
+  }
   button(814, 10, 140, 32, { label: 'Pause  [P]', size: 14, on: () => { G.paused = true; } });
   text(`Asteroids mined: ${S.mined}`, TUNING.W - 16, 32, { size: 16, weight: 600, align: 'right', color: 'rgba(232,236,246,0.75)' });
 }
@@ -1610,7 +1636,7 @@ function drawLeftColumn() {
     `Heat sinks: ${lvl('heatsink')} of ${CAPS.heatsink[t]}`,
     `Tool power: ${lvl('power')} of ${CAPS.power[t]}`,
     `Scanner: Mk ${ROMAN[lvl('scantier')]} of ${ROMAN[CAPS.scantier[t]]}`,
-    `Drones: ${lvl('dronebay')} of ${CAPS.dronebay[t]}`,
+    `Drones: ${droneCount()} of ${CAPS.dronebay[t] + perk('drone')}`,
   ].forEach((line, i) => text(line, 28, by + 84 + i * 17, { size: 12, color: 'rgba(232,236,246,0.8)' }));
 }
 // Clickable modules on the ship (screen-space rectangles that follow the ship's bob)
@@ -1685,7 +1711,11 @@ function drawGoal() {
   ctx.fillStyle = 'rgba(10,12,24,0.75)'; ctx.fill();
   const ready = g && canAfford(g.cost);
   ctx.strokeStyle = ready ? '#5be38a' : 'rgba(255,255,255,0.15)'; ctx.lineWidth = ready ? 2 : 1; ctx.stroke();
-  if (!g) { text('Every upgrade bought. More coming in the next build!', x + w / 2, y + 31, { size: 16, align: 'center' }); return; }
+  if (!g || canJump()) {
+    if (canJump()) { ctx.strokeStyle = CHARTER; ctx.lineWidth = 2; rr(x, y, w, h, 10); ctx.stroke(); text('SECTOR JUMP READY', x + 14, y + 20, { size: 11, weight: 700, color: CHARTER }); text(`Jump for +${chartersPreview().total} Guild Charters, or keep upgrading first`, x + 14, y + 41, { size: 16, weight: 700 }); }
+    else text('Every upgrade bought.', x + w / 2, y + 31, { size: 16, align: 'center' });
+    return;
+  }
   text(ready ? 'READY: BUY IT IN THE PANEL' : 'NEXT UPGRADE', x + 14, y + 20, { size: 11, weight: 700, color: ready ? '#5be38a' : 'rgba(232,236,246,0.55)' });
   text(g.name, x + 14, y + 41, { size: 18, weight: 700 });
   Object.keys(g.cost).forEach((k, i) => {
@@ -1725,11 +1755,26 @@ function drawHeatColumn() {
 }
 
 function drawPanel() {
-  const px = TUNING.PLAY_W, top = 94, bottom = TUNING.H - 8, step = 84;
+  const px = TUNING.PLAY_W, bottom = TUNING.H - 8, step = 84;
+  let top = 94;
   ctx.fillStyle = '#0b0e1c'; ctx.fillRect(px, 53, 320, TUNING.H - 53);
   ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(px, 53, 1, TUNING.H);
-  text('UPGRADES', px + 16, 82, { size: 12, weight: 800, color: 'rgba(232,236,246,0.7)' });
-  if (!G.avail.length) { text('Nothing to buy yet. Keep mining!', px + 160, 130, { size: 14, align: 'center', color: 'rgba(232,236,246,0.65)' }); return; }
+  // tabs once contracts exist (after the first jump)
+  const cs = S.run.contracts;
+  if (cs.length) {
+    const tabs = [['upgrades', 'UPGRADES'], ['contracts', `CONTRACTS ${cs.filter(c => c.done).length}/${cs.length}`]];
+    let tx = px + 16;
+    tabs.forEach(([id, label]) => {
+      font(12, 800); const tw = ctx.measureText(label).width, on = (G.panelTab || 'upgrades') === id;
+      text(label, tx, 82, { size: 12, weight: 800, color: on ? '#e8ecf6' : 'rgba(232,236,246,0.6)' });
+      if (on) { ctx.fillStyle = id === 'contracts' ? CHARTER : '#e8ecf6'; ctx.fillRect(tx, 88, tw, 2); }
+      G.buttons.push({ x: tx - 8, y: 60, w: tw + 16, h: 36, on: () => { G.panelTab = id; sfx.click(); } });
+      tx += tw + 28;
+    });
+    if (G.panelTab === 'contracts') { drawContracts(px); return; }
+  } else text('UPGRADES', px + 16, 82, { size: 12, weight: 800, color: 'rgba(232,236,246,0.7)' });
+  if (canJump()) { drawJumpCard(px + 12, top, 296, 76); top += step; }
+  if (!G.avail.length && !canJump()) { text('Nothing to buy yet. Keep mining!', px + 160, 130, { size: 14, align: 'center', color: 'rgba(232,236,246,0.65)' }); return; }
   const maxScroll = Math.max(0, G.avail.length * step - (bottom - top));
   G.panelMax = maxScroll;
   G.panelScroll = clamp(G.panelScroll || 0, 0, maxScroll);
@@ -1785,6 +1830,219 @@ function drawPanel() {
     const trackH = bottom - top, barH = Math.max(40, trackH * trackH / (trackH + maxScroll));
     rr(px + 312, top + (trackH - barH) * (G.panelScroll / maxScroll), 4, barH, 2); ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fill();
   }
+}
+
+// =====================================================================
+// Prestige: Sector Jump, Guild Charters, perk tree, contracts
+// The run (ships, upgrades, ore) resets on a jump; S.meta (charters, perks, sector) is kept forever.
+// =====================================================================
+const CHARTER = '#7fe0ff';   // prestige accent: charters, the jump, perks
+const ORE_VALUE = { iron: 1, ice: 1, copper: 1.5, crystal: 2 };
+const PRESTIGE = { valueDiv: 13, leftoverDiv: 24, speedTargetMin: 35, speedPerMin: 1 / 4, firstJump: 3 };
+const perk = id => S.meta.perks[id] || 0;
+const PERK_BRANCHES = ['Mining', 'Fleet', 'Systems'];
+const PERKS = [
+  { id: 'claims', branch: 0, name: 'Rich Claims', max: 3, cost: [3, 5, 8], desc: l => `Every rock gives +15% ore per level. Now +${15 * l}%.` },
+  { id: 'precision', branch: 0, name: 'Precision Cutting', max: 2, cost: [2, 4], req: 'claims', desc: () => 'Weak spots deal 30% more damage and drop 30% more ore per level.' },
+  { id: 'magnet', branch: 0, name: 'Treasure Magnet', max: 2, cost: [3, 5], req: 'precision', desc: () => 'Treasure asteroids show up about 40% more often per level.' },
+  { id: 'salvage', branch: 0, name: 'Salvage Rig', max: 1, cost: [5], req: 'magnet', desc: () => 'Every rock also drops 15% extra of a random other ore.' },
+  { id: 'headstart', branch: 1, name: 'Head Start', max: 3, cost: [2, 4, 7], desc: l => `Start each run with ore in the hold. Level ${Math.max(1, l)}: ${headStartText(Math.max(1, l))}.` },
+  { id: 'lance', branch: 1, name: 'Spare Lance', max: 1, cost: [2], req: 'headstart', desc: () => 'Start every run with the Thermal Lance fitted.' },
+  { id: 'shipwright', branch: 1, name: 'Guild Shipwright', max: 2, cost: [4, 7], req: 'lance', desc: () => 'New ships cost 15% less per level.' },
+  { id: 'drone', branch: 1, name: 'Drone Pilot', max: 1, cost: [6], req: 'shipwright', desc: () => 'One extra mining drone on every hull, from the very first rock.' },
+  { id: 'cool', branch: 2, name: 'Cool Running', max: 2, cost: [2, 4], desc: () => 'Heat builds 15% slower per level.' },
+  { id: 'autovent', branch: 2, name: 'Auto-Vent', max: 1, cost: [4], req: 'cool', desc: () => 'Vents heat automatically at 90%.' },
+  { id: 'thrust', branch: 2, name: 'Jump Engines', max: 2, cost: [3, 6], req: 'autovent', desc: l => `Start each run with Thrusters Mk ${ROMAN[Math.max(1, l)]}.` },
+];
+const HEAD_START = [null, { iron: 60, ice: 60 }, { iron: 150, ice: 150, copper: 40 }, { iron: 300, ice: 300, copper: 120 }];
+const headStartText = l => Object.entries(HEAD_START[l]).map(([k, v]) => `${v} ${RES[k].name.toLowerCase()}`).join(', ');
+const droneCount = () => lvl('dronebay') + perk('drone');
+
+function newRun() { return { time: 0, value: 0, treasures: 0, crystals: 0, rich: 0, weak: 0, bestCombo: 0, hullAt: {}, droneBought: false, contracts: [] }; }
+function applyStartPerks() {
+  const hs = HEAD_START[perk('headstart')];
+  if (hs) for (const k in hs) S.res[k] += hs[k];
+  if (perk('lance') && !S.tools.includes('lance')) { S.tools.push('lance'); S.up.lance = 1; }
+  if (perk('thrust')) S.up.thruster = Math.max(lvl('thruster'), perk('thrust'));
+}
+
+// ---- Charters: diminishing returns on ore, a smaller cut of leftovers, a speed bonus, a first-jump bonus
+const canJump = () => hullTier() >= HULLS.length - 1;
+function chartersPreview() {
+  const left = Object.keys(S.res).reduce((a, k) => a + S.res[k] * ORE_VALUE[k], 0);
+  const min = S.run.time / 60;
+  const ore = Math.floor(Math.sqrt(S.run.value) / PRESTIGE.valueDiv);
+  const leftover = Math.floor(Math.sqrt(left) / PRESTIGE.leftoverDiv);
+  const speed = Math.max(0, Math.floor((PRESTIGE.speedTargetMin - min) * PRESTIGE.speedPerMin));
+  const first = S.meta.jumps === 0 ? PRESTIGE.firstJump : 0;
+  return { ore, leftover, speed, first, total: ore + leftover + speed + first, min };
+}
+function sectorJump() {
+  const earned = chartersPreview();
+  const meta = S.meta, settings = S.settings, hints = S.hints;
+  meta.charters += earned.total; meta.totalCharters = (meta.totalCharters || 0) + earned.total;
+  meta.jumps++; meta.sector++;
+  meta.bestTime = meta.bestTime ? Math.min(meta.bestTime, S.run.time) : S.run.time;
+  S = newSave();
+  S.meta = meta; S.settings = settings; S.hints = hints;
+  applyStartPerks();
+  S.run = newRun();
+  S.run.contracts = makeContracts();
+  initRuntime();
+  G.scene = 'play';
+  G.perks = { afterJump: true, earned };
+  save();
+  sfx.buy();
+}
+
+// ---- Contracts: three optional goals per run once the first jump is done; paid in charters on completion
+const CONTRACT_POOL = [
+  { id: 'treasure', n: [2, 3], reward: 3, name: n => `Crack ${n} treasure asteroids`, prog: () => S.run.treasures },
+  { id: 'weak', n: [60, 90], reward: 2, name: n => `Hit ${n} weak spots`, prog: () => S.run.weak },
+  { id: 'combo', n: [5, 7], reward: 2, name: n => `Reach a ${n}x weak-spot combo`, prog: () => S.run.bestCombo },
+  { id: 'crystal', n: [12, 18], reward: 2, name: n => `Mine ${n} crystalline rocks`, prog: () => S.run.crystals },
+  { id: 'rich', n: [5, 8], reward: 3, name: n => `Mine ${n} rich-vein rocks`, prog: () => S.run.rich },
+  { id: 'fastlev', n: [12, 10], reward: 4, name: n => `Get the Leviathan within ${n} minutes`, timed: true,
+    prog: () => (S.run.hullAt[2] != null ? 1 : 0), fail: c => S.run.hullAt[2] == null && S.run.time > c.n * 60 || (S.run.hullAt[2] != null && S.run.hullAt[2] > c.n * 60) },
+  { id: 'nodrone', n: [1], reward: 4, name: () => 'Reach the Colossus without buying drones', prog: () => (S.run.hullAt[3] != null ? 1 : 0), fail: () => S.run.droneBought, single: true },
+];
+function makeContracts() {
+  if (S.meta.jumps < 1) return [];
+  const pool = CONTRACT_POOL.slice().sort(() => Math.random() - 0.5).slice(0, 3);
+  return pool.map(p => ({ id: p.id, n: p.n[Math.floor(Math.random() * p.n.length)], reward: p.reward, done: false, failed: false }));
+}
+const contractDef = c => CONTRACT_POOL.find(p => p.id === c.id);
+const contractGoal = c => (contractDef(c).timed || contractDef(c).single ? 1 : c.n);
+function checkContracts() {
+  for (const c of S.run.contracts) {
+    if (c.done || c.failed) continue;
+    const d = contractDef(c);
+    if (d.fail && d.fail(c)) { c.failed = true; continue; }
+    if (d.prog() >= contractGoal(c)) {
+      c.done = true; S.meta.charters += c.reward; S.meta.totalCharters = (S.meta.totalCharters || 0) + c.reward;
+      popup(SHIP.x, SHIP.y - 260, `CONTRACT DONE: +${c.reward} CHARTERS`, CHARTER, 22, 2.4);
+      sfx.buy(); save();
+    }
+  }
+}
+
+// ---- Drawing helpers
+function charterIcon(x, y, r = 7) {
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); }
+  ctx.closePath(); ctx.fillStyle = CHARTER; ctx.fill();
+  ctx.fillStyle = '#0b2530'; ctx.beginPath(); ctx.arc(x, y, r * 0.38, 0, 6.283); ctx.fill();
+}
+function wrapText(str, x, y, maxW, lh, o) {
+  font(o.size || 12, o.weight || 400);
+  const lines = [''];
+  for (const wd of str.split(' ')) { const t = lines[lines.length - 1] ? lines[lines.length - 1] + ' ' + wd : wd; if (ctx.measureText(t).width > maxW) lines.push(wd); else lines[lines.length - 1] = t; }
+  lines.forEach((ln, i) => text(ln, x, y + i * lh, o));
+  return lines.length;
+}
+const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+// ---- The jump card at the top of the upgrade panel (only with the final hull)
+function drawJumpCard(x, y, w, h) {
+  const hover = pointIn(G.mouse, x, y, w, h), c = chartersPreview();
+  rr(x, y, w, h, 10); ctx.fillStyle = hover ? 'rgba(127,224,255,0.24)' : 'rgba(127,224,255,0.13)'; ctx.fill();
+  ctx.strokeStyle = CHARTER; ctx.lineWidth = 2; ctx.stroke();
+  text(`Sector Jump`, x + 12, y + 22, { size: 16, weight: 700, color: CHARTER });
+  text('PRESTIGE', x + w - 12, y + 20, { size: 11, weight: 800, align: 'right', color: CHARTER });
+  text(`Retire the fleet, jump to Sector ${S.meta.sector + 1}.`, x + 12, y + 42, { size: 12, color: 'rgba(232,236,246,0.75)' });
+  charterIcon(x + 19, y + 59, 6);
+  text(`+${c.total} Guild Charters now`, x + 32, y + 64, { size: 12, weight: 700, color: CHARTER });
+  G.buttons.push({ x, y, w, h, on: () => { G.jumpConfirm = true; sfx.click(); } });
+}
+
+// ---- Jump confirmation: what you earn, keep and lose
+function drawJumpConfirm() {
+  G.buttons = [];
+  ctx.fillStyle = 'rgba(5,6,12,0.85)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  const w = 560, h = 520, x = (TUNING.W - w) / 2, y = 150, c = chartersPreview();
+  rr(x, y, w, h, 14); ctx.fillStyle = '#0e1122'; ctx.fill(); ctx.strokeStyle = CHARTER; ctx.lineWidth = 1.5; ctx.stroke();
+  text(`Jump to Sector ${S.meta.sector + 1}?`, x + 24, y + 44, { size: 26, weight: 800 });
+  text(`This run: ${fmtTime(S.run.time)} · ${S.mined} asteroids`, x + 24, y + 70, { size: 14, color: 'rgba(232,236,246,0.7)' });
+  const rows = [['Ore mined this run', c.ore], ['Leftover ore in the hold', c.leftover], [`Speed bonus (under ${PRESTIGE.speedTargetMin} min)`, c.speed]];
+  if (c.first) rows.push(['First jump bonus', c.first]);
+  rows.forEach(([k, v], i) => {
+    const ry = y + 108 + i * 28;
+    text(k, x + 24, ry, { size: 14, color: '#e8ecf6' });
+    text(`+${v}`, x + w - 24, ry, { size: 14, weight: 700, align: 'right', color: v > 0 ? CHARTER : 'rgba(232,236,246,0.55)' });
+  });
+  const ty = y + 108 + rows.length * 28 + 8;
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(x + 24, ty - 16, w - 48, 1);
+  charterIcon(x + 33, ty + 6, 8);
+  text('Guild Charters earned', x + 48, ty + 12, { size: 16, weight: 700 });
+  text(`+${c.total}`, x + w - 24, ty + 12, { size: 20, weight: 800, align: 'right', color: CHARTER });
+  const ky = ty + 52;
+  text('YOU KEEP', x + 24, ky, { size: 11, weight: 700, color: '#5be38a' });
+  ['Guild Charters', 'Perks you\'ve bought', 'Settings'].forEach((t, i) => text(`✓  ${t}`, x + 24, ky + 22 + i * 20, { size: 14, color: '#e8ecf6' }));
+  text('YOU LEAVE BEHIND', x + w / 2 + 10, ky, { size: 11, weight: 700, color: '#ff9a8c' });
+  ['Your ships and upgrades', 'Tools and scanners', 'All ore in the hold'].forEach((t, i) => text(`✕  ${t}`, x + w / 2 + 10, ky + 22 + i * 20, { size: 14, color: '#e8ecf6' }));
+  text(S.meta.jumps === 0 ? 'Your next runs start faster, and contracts unlock after this jump.' : 'Perks make every run faster than the last.', x + 24, ky + 100, { size: 12, color: 'rgba(232,236,246,0.65)' });
+  button(x + w - 24 - 200, y + h - 64, 200, 44, { label: `Jump  ·  +${c.total} charters`, size: 14, active: true, border: CHARTER, on: sectorJump });
+  button(x + 24, y + h - 64, 120, 44, { label: 'Not yet', on: () => { G.jumpConfirm = false; } });
+}
+
+// ---- Perk tree: three branches, each perk needs the one above it
+function drawPerks() {
+  G.buttons = [];
+  ctx.fillStyle = 'rgba(5,6,12,0.94)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  const P = G.perks;
+  text('Guild perks', 60, 78, { size: 32, weight: 800 });
+  text(P.afterJump ? `Welcome to Sector ${S.meta.sector}. You earned ${P.earned.total} charters on the jump.` : 'Permanent upgrades. They carry over every Sector Jump.', 60, 106, { size: 14, color: 'rgba(232,236,246,0.75)' });
+  charterIcon(TUNING.W - 230, 72, 10);
+  text(`${S.meta.charters}`, TUNING.W - 212, 80, { size: 28, weight: 800, color: CHARTER });
+  text('charters to spend', TUNING.W - 212 + 16 + String(S.meta.charters).length * 16, 79, { size: 14, color: 'rgba(232,236,246,0.7)' });
+  const colW = 330, gap = 30, x0 = (TUNING.W - (3 * colW + 2 * gap)) / 2, cardH = 112, step = 142, y0 = 170;
+  PERK_BRANCHES.forEach((b, bi) => {
+    const bx = x0 + bi * (colW + gap);
+    text(b.toUpperCase(), bx, y0 - 16, { size: 12, weight: 800, color: 'rgba(232,236,246,0.65)' });
+    PERKS.filter(p => p.branch === bi).forEach((p, i) => {
+      const y = y0 + i * step, l = perk(p.id), maxed = l >= p.max;
+      const unlocked = !p.req || perk(p.req) > 0, cost = maxed ? 0 : p.cost[l], afford = unlocked && !maxed && S.meta.charters >= cost;
+      if (i > 0) { ctx.fillStyle = unlocked ? 'rgba(127,224,255,0.5)' : 'rgba(255,255,255,0.12)'; ctx.fillRect(bx + 28, y - (step - cardH), 2, step - cardH); }
+      rr(bx, y, colW, cardH, 10);
+      ctx.fillStyle = l > 0 ? 'rgba(127,224,255,0.1)' : 'rgba(255,255,255,0.04)'; ctx.fill();
+      ctx.strokeStyle = afford ? CHARTER : l > 0 ? 'rgba(127,224,255,0.45)' : 'rgba(255,255,255,0.14)'; ctx.lineWidth = afford ? 2 : 1; ctx.stroke();
+      text(p.name, bx + 16, y + 26, { size: 16, weight: 700, color: unlocked ? '#e8ecf6' : 'rgba(232,236,246,0.55)' });
+      for (let k = 0; k < p.max; k++) { ctx.fillStyle = k < l ? CHARTER : 'rgba(255,255,255,0.16)'; ctx.beginPath(); ctx.arc(bx + colW - 20 - (p.max - 1 - k) * 14, y + 21, 4.5, 0, 6.283); ctx.fill(); }
+      wrapText(p.desc(l), bx + 16, y + 48, colW - 32, 17, { size: 12, color: unlocked ? 'rgba(232,236,246,0.75)' : 'rgba(232,236,246,0.55)' });
+      if (maxed) text('MAXED', bx + colW - 16, y + cardH - 16, { size: 11, weight: 800, align: 'right', color: CHARTER });
+      else if (!unlocked) text(`Needs ${PERKS.find(q => q.id === p.req).name}`, bx + 16, y + cardH - 16, { size: 12, weight: 600, color: 'rgba(255,215,94,0.8)' });
+      else {
+        const bw = 112;
+        button(bx + colW - bw - 12, y + cardH - 42, bw, 32, { label: `Buy · ${cost}`, size: 14, active: afford, disabled: !afford, border: afford ? CHARTER : undefined,
+          on: () => { S.meta.charters -= cost; S.meta.perks[p.id] = l + 1; if (p.id === 'lance' || p.id === 'thrust') applyStartPerks(); sfx.buy(); save(); } });
+        if (!afford) text(`need ${cost - S.meta.charters} more`, bx + 16, y + cardH - 16, { size: 12, color: 'rgba(232,236,246,0.6)' });
+      }
+    });
+  });
+  const label = P.afterJump ? `Start Sector ${S.meta.sector}` : 'Close  [Esc]';
+  button(TUNING.W / 2 - 120, TUNING.H - 84, 240, 48, { label, size: 16, active: true, on: () => { G.perks = null; } });
+}
+
+// ---- Contracts tab in the right panel
+function drawContracts(px) {
+  const list = S.run.contracts;
+  list.forEach((c, i) => {
+    const x = px + 12, y = 104 + i * 104, w = 296, h = 92, d = contractDef(c), goal = contractGoal(c), prog = Math.min(goal, d.prog());
+    rr(x, y, w, h, 10);
+    ctx.fillStyle = c.done ? 'rgba(127,224,255,0.12)' : 'rgba(255,255,255,0.04)'; ctx.fill();
+    ctx.strokeStyle = c.done ? CHARTER : c.failed ? 'rgba(255,122,106,0.5)' : 'rgba(255,255,255,0.14)'; ctx.lineWidth = c.done ? 2 : 1; ctx.stroke();
+    wrapText(d.name(c.n), x + 12, y + 24, w - 90, 18, { size: 14, weight: 700, color: c.failed ? 'rgba(232,236,246,0.55)' : '#e8ecf6' });
+    charterIcon(x + w - 46, y + 19, 6);
+    text(`+${c.reward}`, x + w - 12, y + 24, { size: 14, weight: 800, align: 'right', color: CHARTER });
+    const tag = c.done ? 'DONE: PAID' : c.failed ? 'FAILED' : d.timed ? `${fmtTime(Math.max(0, c.n * 60 - S.run.time))} left` : d.single ? 'In progress' : `${Math.floor(prog)} / ${goal}`;
+    text(tag, x + 12, y + h - 14, { size: 12, weight: 700, color: c.done ? CHARTER : c.failed ? '#ff9a8c' : 'rgba(232,236,246,0.75)' });
+    if (!d.timed && !d.single && !c.failed) {
+      rr(x + 120, y + h - 22, w - 132, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
+      rr(x + 120, y + h - 22, Math.max(6, (w - 132) * prog / goal), 8, 4); ctx.fillStyle = CHARTER; ctx.fill();
+    }
+  });
+  text('Contracts pay Guild Charters the moment', px + 16, 104 + list.length * 104 + 14, { size: 12, color: 'rgba(232,236,246,0.65)' });
+  text('you finish them. New ones every jump.', px + 16, 104 + list.length * 104 + 32, { size: 12, color: 'rgba(232,236,246,0.65)' });
 }
 
 // =====================================================================
@@ -1888,7 +2146,7 @@ canvas.addEventListener('pointerdown', e => {
   const p = toVirtual(e);
   G.mouse = p;
   if (G.scene === 'title') { G.scene = 'play'; sfx.click(); if (!S.hints.tutDone && S.mined === 0) startTutorial(); return; }
-  if (G.paused) {
+  if (G.paused || G.perks || G.jumpConfirm) {
     for (let i = G.buttons.length - 1; i >= 0; i--) { const b = G.buttons[i]; if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; } }
     return;   // clicks outside the buttons do nothing, so a stray click can't resume mid-thought
   }
@@ -1919,6 +2177,9 @@ window.addEventListener('keydown', e => {
     if (e.code === 'Enter' || e.code === 'ArrowRight') { tutNext(); return; }
     if (e.code === 'Escape') { endTutorial(); return; }
   }
+  if (e.code === 'Escape' && G.perks) { G.perks = null; return; }
+  if (e.code === 'Escape' && G.jumpConfirm) { G.jumpConfirm = false; return; }
+  if (G.perks || G.jumpConfirm) return;
   if (e.code === 'Escape' && G.picker) { G.picker = null; return; }
   if (e.code === 'KeyP' || e.code === 'Escape') { G.paused = !G.paused; return; }
   if (e.code === 'Backquote') { G.debug = !G.debug; return; }
