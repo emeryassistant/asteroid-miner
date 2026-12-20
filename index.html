@@ -37,7 +37,7 @@ const TUNING = {
     laser: { name: 'Laser Cutter',  mult: { rocky: 0.75, icy: 1.0, metallic: 1.5, crystalline: 1.0, treasure: 1.25 }, color: '#5ce1ff', sfx: 330 },
     sonic: { name: 'Sonic Resonator', mult: { rocky: 0.5, icy: 0.75, metallic: 1.0, crystalline: 2.0, treasure: 1.25 }, color: '#ff7ad9', sfx: 440 },
   },
-  travelTimes: [6, 5, 4, 3, 2.2, 1.5],
+  travelTimes: [6, 4.5, 3.2, 2.2, 1.5],   // one thruster level per ship class
   autofitDelay: [3, 1],         // seconds after arrival, by Auto-Fitter level
   powerPerLevel: 0.25,
   heat: { gainPerSec: 9, sinkMult: 0.8, max: 100, stallSec: 2, stallCoolTo: 50, travelCoolPerSec: 25, ventCdBase: 6, ventCdMin: 3 },
@@ -75,7 +75,7 @@ const HULLS = [
   { name: 'Colossus',     turrets: 6, turretPower: 1.4, hpMult: 5.5, yieldMult: 20, rMult: 1.35, desc: 'A capital mining ship: 6 heavy strip miners.' },
 ];
 // Highest level of each upgrade that each hull can fit
-const CAPS = { thruster: [2, 4, 5, 5], heatsink: [1, 3, 4, 4], power: [2, 4, 6, 8], scantier: [0, 1, 2, 2], sensor: [1, 2, 2, 2], autofit: [0, 1, 2, 2], survey: [1, 2, 3, 3], dronebay: [0, 1, 3, 4], dronetune: [0, 1, 2, 2] };
+const CAPS = { thruster: [1, 2, 3, 4], heatsink: [1, 3, 4, 4], power: [2, 4, 6, 8], scantier: [0, 1, 2, 2], sensor: [1, 2, 2, 2], autofit: [0, 1, 2, 2], survey: [1, 2, 3, 3], dronebay: [0, 1, 3, 4], dronetune: [0, 1, 2, 2] };
 // Ship-unit geometry per hull: turret x positions and y, scanner dish, radiator mount x, engines [x, y, width, flame scale]
 const HULL_GEOM = [
   { turrets: [0], ty: -58, ts: 1, dish: [-18, -22], radX: 37, toolLights: [-9, 25, 6], engines: [[-10, 55, 4, 1], [10, 55, 4, 1], [-31, 17, 2.4, 0.5], [31, 17, 2.4, 0.5]] },
@@ -162,6 +162,7 @@ function load() {
       const over = Object.keys(CAPS).some(k => (s.up[k] || 0) > CAPS[k][0]) || s.scanners.length > 1;
       if (over) s.up.hull = 1;
     }
+    if ((s.up.thruster || 0) > 4) s.up.thruster = 4;   // thrusters went from 5 small levels to 4 big ones
     if (!s.tools.includes(s.tool)) s.tool = 'drill';
     if (!s.scanners.includes(s.scanner)) s.scanner = 'basic';
     return s;
@@ -185,11 +186,11 @@ const UPGRADES = [
     cost: l => [{ iron: 115, ice: 100, copper: 70 }, { iron: 235, ice: 250, copper: 160, crystal: 120 }, { iron: 1070, ice: 1350, copper: 740, crystal: 490 }][l], req: () => S.mined >= 6 },
   { id: 'lance', max: 1, name: () => 'Thermal Lance', desc: () => 'New tool. x1.5 speed on icy asteroids.',
     cost: () => ({ iron: 30 }), req: () => true, apply: () => S.tools.push('lance') },
-  { id: 'thruster', max: 5, name: l => `Thrusters Mk ${ROMAN[l + 1]}`,
-    desc: l => `Travel time ${TUNING.travelTimes[l]}s to ${TUNING.travelTimes[l + 1]}s.`,
-    cost: l => [{ iron: 25, ice: 10 }, { iron: 55, ice: 40 }, { iron: 80, ice: 60, copper: 30 }, { iron: 140, ice: 120, copper: 65 }, { iron: 345, ice: 335, copper: 180 }][l],
+  { id: 'thruster', max: 4, name: l => `Thrusters Mk ${ROMAN[l + 1]}`,
+    desc: l => `Travel time ${TUNING.travelTimes[l]}s → ${TUNING.travelTimes[l + 1]}s between rocks.`,
+    cost: l => [{ iron: 40, ice: 30 }, { iron: 110, ice: 130, copper: 50 }, { iron: 240, ice: 320, copper: 150 }, { iron: 500, ice: 700, copper: 300, crystal: 120 }][l],
     req: () => lvl('lance') >= 1 || S.mined >= 4 },
-  { id: 'heatsink', max: 4, name: l => `Heat Sink ${ROMAN[l]}`, desc: () => 'Heat builds 20% slower; vent recharges faster.',
+  { id: 'heatsink', max: 4, name: l => `Heat Sink ${ROMAN[l]}`, desc: l => `Heat build-up ${Math.round(100 * TUNING.heat.sinkMult ** l)}% → ${Math.round(100 * TUNING.heat.sinkMult ** (l + 1))}%; faster vent.`,
     cost: l => scaleCost({ ice: 40, iron: 20 }, 1.9, l), req: () => (S.hints.overheatSeen && S.mined >= 3) || S.mined >= 5 },
   { id: 'laser', max: 1, name: () => 'Laser Cutter', desc: () => 'New tool. x1.5 speed on metallic asteroids.',
     cost: () => ({ iron: 80, ice: 30 }), req: () => S.seenMetallic, apply: () => S.tools.push('laser') },
@@ -197,15 +198,15 @@ const UPGRADES = [
     cost: () => ({ iron: 120, ice: 100, copper: 90 }), req: () => S.seenCrystal, apply: () => S.tools.push('sonic') },
   { id: 'prism', max: 1, name: () => 'Prism Scanner', desc: () => 'Find more crystalline rocks (crystal).',
     cost: () => ({ iron: 105, ice: 35, copper: 60, crystal: 15 }), minHull: 1, req: () => S.seenCrystal, apply: () => S.scanners.push('prism') },
-  { id: 'survey', max: 3, name: l => `Survey Array ${ROMAN[l]}`, desc: () => 'More rich veins and more large asteroids.',
+  { id: 'survey', max: 3, name: l => `Survey Array ${ROMAN[l]}`, desc: l => `Rich veins ${Math.round(100 * TUNING.richChance * (1 + 0.6 * l))}% → ${Math.round(100 * TUNING.richChance * (1 + 0.6 * (l + 1)))}% of rocks; more large ones.`,
     cost: l => [{ iron: 75, ice: 50, copper: 30 }, { iron: 110, ice: 125, copper: 90, crystal: 25 }, { iron: 390, ice: 390, copper: 240, crystal: 100 }][l], req: () => S.mined >= 9 },
-  { id: 'dronebay', max: 4, name: l => `Mining Drone ${ROMAN[l]}`, desc: () => 'Adds a drone that mines and pops weak spots.',
+  { id: 'dronebay', max: 4, name: l => `Mining Drone ${ROMAN[l]}`, desc: () => `Drones ${droneCount()} → ${droneCount() + 1}. Each harvests ore and pops weak spots.`,
     cost: l => [{ iron: 110, ice: 95, copper: 80, crystal: 20 }, { iron: 245, ice: 240, copper: 180, crystal: 70 }, { iron: 420, ice: 410, copper: 300, crystal: 130 }, { iron: 790, ice: 850, copper: 600, crystal: 300 }][l], req: () => S.mined >= 10 },
-  { id: 'dronetune', max: 2, name: l => `Drone Upgrade ${ROMAN[l]}`, desc: () => 'Drones mine harder and zap weak spots more often.',
+  { id: 'dronetune', max: 2, name: l => `Drone Upgrade ${ROMAN[l]}`, desc: l => `Drone harvest every ~${(3 * DRONE_TUNE[l]).toFixed(1)}s → ~${(3 * DRONE_TUNE[l + 1]).toFixed(1)}s; more zaps.`,
     cost: l => [{ iron: 175, ice: 75, copper: 150, crystal: 50 }, { iron: 390, ice: 225, copper: 350, crystal: 150 }][l], req: () => lvl('dronebay') >= 1 },
-  { id: 'power', max: 8, name: l => `Tool Power ${ROMAN[l]}`, desc: () => '+25% mining speed for every tool.',
+  { id: 'power', max: 8, name: l => `Tool Power ${ROMAN[l]}`, desc: l => `All tools: x${(1 + TUNING.powerPerLevel * l).toFixed(2)} → x${(1 + TUNING.powerPerLevel * (l + 1)).toFixed(2)} mining speed.`,
     cost: l => scaleCost({ iron: 35, ice: 12, copper: 14 }, 1.7, l), req: () => S.seenMetallic },
-  { id: 'sensor', max: 2, name: l => `Weak-Spot Sensor ${ROMAN[l]}`, desc: () => 'Weak spots appear more often and hit harder.',
+  { id: 'sensor', max: 2, name: l => `Weak-Spot Sensor ${ROMAN[l]}`, desc: l => `Weak-spot hit ${Math.round(100 * (TUNING.weak.bonusDmg + TUNING.weak.bonusDmgPerSensor * l))}% → ${Math.round(100 * (TUNING.weak.bonusDmg + TUNING.weak.bonusDmgPerSensor * (l + 1)))}% of a rock; more spots.`,
     cost: l => [{ iron: 55, ice: 15, copper: 40 }, { iron: 155, copper: 120, ice: 160 }][l], req: () => S.mined >= 7 },
   { id: 'ferrous', max: 1, name: () => 'Ferrous Scanner', desc: () => 'More rocky and metallic rocks (iron, copper).',
     cost: () => ({ iron: 50, ice: 20, copper: 15 }), minHull: 1, req: () => S.mined >= 8, apply: () => S.scanners.push('ferrous') },
@@ -530,6 +531,7 @@ function arrive() {
 // =====================================================================
 function addRes(res, n, wx, wy) {
   S.res[res] += n;
+  (G.oreLog = G.oreLog || []).push([S.run.time, n]);
   S.run.value += n * ORE_VALUE[res];
   const { x, y } = toScreen(wx, wy);
   const k = Math.min(n, 6);
@@ -708,7 +710,7 @@ function updateMining(dt) {
     damage(effDps(a) * dt);
     if (G.ast) updateMiningFx(dt);
     if (G.ast) updateAutofit(dt);
-    if (G.ast) droneZaps(dt);
+    if (G.ast) { droneZaps(dt); droneHarvest(dt); }
     G.beamTick -= dt;
     if (G.beamTick <= 0) { G.beamTick = 0.22; sfx.beam(); }
   }
@@ -756,6 +758,22 @@ function updateDrones(dt) {
     d.x += (tx - d.x) * Math.min(1, dt * 3); d.y += (ty - d.y) * Math.min(1, dt * 3);
     d.zap = Math.max(0, d.zap - dt);
   });
+}
+const DRONE_TUNE = [1, 0.8, 0.65];   // harvest interval multiplier by Drone Upgrade level
+// Every few seconds each drone cuts out a share of ore you can see: beam flash, sparks, a "+N" popup at the drone.
+function droneHarvest(dt) {
+  if (!G.ast || G.phase !== 'mining') return;
+  for (const d of G.drones) {
+    d.hT = (d.hT == null ? rand(1, 3) : d.hT) - dt;
+    if (d.hT > 0) continue;
+    d.hT = rand(2.6, 3.4) * DRONE_TUNE[lvl('dronetune')];
+    const res = resOf(G.ast), amt = Math.max(1, Math.round(G.ast.yield * 0.03));
+    const ang = Math.atan2(AST.y - d.y, AST.x - d.x), s = astScale(G.ast);
+    d.zap = 0.25; d.zapX = AST.x - Math.cos(ang) * s * 0.8; d.zapY = AST.y - Math.sin(ang) * s * 0.8;
+    for (let i = 0; i < 8; i++) spawnParticle({ x: d.zapX, y: d.zapY, vx: rand(-90, 90), vy: rand(-90, 90), life: rand(0.2, 0.4), size: rand(1.5, 3), color: '#d8ff9a', kind: 'spark', drag: 3 });
+    addRes(res, amt, d.zapX, d.zapY);
+    popup(d.x, d.y - 18, `+${amt}`, RES[res].color, 15, 0.8);
+  }
 }
 function droneZaps(dt) {
   if (!G.drones.length || !G.weak.length) return;
@@ -1612,7 +1630,12 @@ function drawTopBar() {
     text(`Perks · ${S.meta.charters}`, 714, 31, { size: 14, weight: 600 });
   }
   button(814, 10, 140, 32, { label: 'Pause  [P]', size: 14, on: () => { G.paused = true; } });
-  text(`Asteroids mined: ${S.mined}`, TUNING.W - 16, 32, { size: 16, weight: 600, align: 'right', color: 'rgba(232,236,246,0.75)' });
+  // ore per minute over the last minute of play: every upgrade should move this number
+  const log = G.oreLog || [], now = S.run.time;
+  while (log.length && log[0][0] < now - 60) log.shift();
+  const span = Math.max(15, Math.min(60, now)), rate = Math.round(log.reduce((a, e) => a + e[1], 0) * 60 / span);
+  text(`${rate.toLocaleString()} ore/min`, TUNING.W - 16, 26, { size: 16, weight: 700, align: 'right' });
+  text(`${S.mined} asteroids mined`, TUNING.W - 16, 43, { size: 11, align: 'right', color: 'rgba(232,236,246,0.65)' });
 }
 function drawLeftColumn() {
   text('NEXT ROCKS', 16, 150, { size: 11, weight: 700, color: 'rgba(232,236,246,0.55)' });
@@ -1854,7 +1877,7 @@ const PERKS = [
   { id: 'drone', branch: 1, name: 'Drone Pilot', max: 1, cost: [6], req: 'shipwright', desc: () => 'One extra mining drone on every hull, from the very first rock.' },
   { id: 'cool', branch: 2, name: 'Cool Running', max: 2, cost: [2, 4], desc: () => 'Heat builds 15% slower per level.' },
   { id: 'autovent', branch: 2, name: 'Auto-Vent', max: 1, cost: [4], req: 'cool', desc: () => 'Vents heat automatically at 90%.' },
-  { id: 'thrust', branch: 2, name: 'Jump Engines', max: 2, cost: [3, 6], req: 'autovent', desc: l => `Start each run with Thrusters Mk ${ROMAN[Math.max(1, l)]}.` },
+  { id: 'thrust', branch: 2, name: 'Jump Engines', max: 1, cost: [4], req: 'autovent', desc: () => 'Start each run with Thrusters Mk II already fitted.' },
 ];
 const HEAD_START = [null, { iron: 60, ice: 60 }, { iron: 150, ice: 150, copper: 40 }, { iron: 300, ice: 300, copper: 120 }];
 const headStartText = l => Object.entries(HEAD_START[l]).map(([k, v]) => `${v} ${RES[k].name.toLowerCase()}`).join(', ');
