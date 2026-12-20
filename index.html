@@ -157,6 +157,7 @@ function load() {
     s.hints = d.hints || {};
     s.meta = Object.assign(newSave().meta, d.meta); s.meta.perks = (d.meta && d.meta.perks) || {};
     s.run = Object.assign(newRun(), d.run);
+    if (!d.run) s.run.legacy = true;   // saved before run tracking existed: no timer, so no speed bonus
     if (!('hull' in s.up)) {   // saves from before hulls existed: keep their upgrades by granting the hull that fits them
       const over = Object.keys(CAPS).some(k => (s.up[k] || 0) > CAPS[k][0]) || s.scanners.length > 1;
       if (over) s.up.hull = 1;
@@ -1873,7 +1874,7 @@ function chartersPreview() {
   const min = S.run.time / 60;
   const ore = Math.floor(Math.sqrt(S.run.value) / PRESTIGE.valueDiv);
   const leftover = Math.floor(Math.sqrt(left) / PRESTIGE.leftoverDiv);
-  const speed = Math.max(0, Math.floor((PRESTIGE.speedTargetMin - min) * PRESTIGE.speedPerMin));
+  const speed = S.run.legacy || S.run.time < 120 ? 0 : Math.max(0, Math.floor((PRESTIGE.speedTargetMin - min) * PRESTIGE.speedPerMin));
   const first = S.meta.jumps === 0 ? PRESTIGE.firstJump : 0;
   return { ore, leftover, speed, first, total: ore + leftover + speed + first, min };
 }
