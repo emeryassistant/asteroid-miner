@@ -21,7 +21,7 @@
 const TUNING = {
   W: 1200, H: 900, PLAY_W: 880,
   baseDps: 10,
-  timeCapSec: 40,               // no asteroid takes longer than this at base power, even with the worst tool
+  timeCapSec: 25,               // no asteroid takes longer than this at base power, even with the worst tool
   sizes: {
     S: { hp: 150, yield: 12, r: 68, label: 'Small' },
     M: { hp: 260, yield: 24, r: 90, label: 'Medium' },
@@ -75,7 +75,8 @@ const HULLS = [
   { name: 'Colossus',     turrets: 6, turretPower: 1.4, hpMult: 5.5, yieldMult: 20, rMult: 1.35, desc: 'A capital mining ship: 6 heavy strip miners.' },
 ];
 // Highest level of each upgrade that each hull can fit
-const CAPS = { thruster: [1, 2, 3, 4], heatsink: [1, 3, 4, 4], power: [2, 4, 6, 8], scantier: [0, 1, 2, 2], sensor: [1, 2, 2, 2], autofit: [0, 1, 2, 2], survey: [1, 2, 3, 3], dronebay: [0, 1, 3, 4], dronetune: [0, 1, 2, 2] };
+const PACE = { upg: 1.35, ref: 400, hull: [1.3, 1.75, 2.2] };
+const CAPS = { thruster: [1, 2, 3, 4], heatsink: [1, 3, 4, 4], power: [3, 5, 7, 8], scantier: [0, 1, 2, 2], sensor: [1, 2, 2, 2], autofit: [0, 1, 2, 2], survey: [1, 2, 3, 3], dronebay: [0, 1, 3, 4], dronetune: [0, 1, 2, 2] };
 // Ship-unit geometry per hull: turret x positions and y, scanner dish, radiator mount x, engines [x, y, width, flame scale]
 const HULL_GEOM = [
   { turrets: [0], ty: -58, ts: 1, dish: [-18, -22], radX: 37, toolLights: [-9, 25, 6], engines: [[-10, 55, 4, 1], [10, 55, 4, 1], [-31, 17, 2.4, 0.5], [31, 17, 2.4, 0.5]] },
@@ -229,6 +230,10 @@ function availableUpgrades() {
     if ((u.minHull || 0) > t) locked = u.minHull;
     else if (CAPS[u.id] && l >= CAPS[u.id][t]) locked = CAPS[u.id].findIndex(c => c > l);
     let cost = u.cost(l);
+    // pacing: cheap early buys stay cheap, expensive ones scale up (a first run should take ~25-30 min)
+    const tot = Object.values(cost).reduce((a, v) => a + v, 0);
+    const f = u.hull ? PACE.hull[l] : 1 + PACE.upg * Math.min(1, tot / PACE.ref);
+    if (f !== 1) cost = Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, Math.round(v * f / 5) * 5 || v]));
     if (u.hull && perk('shipwright')) cost = Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, Math.round(v * (1 - 0.15 * perk('shipwright')))]));
     items.push({ u, l, cost, name: u.name(l), desc: u.desc(l), locked });
   }
@@ -675,7 +680,8 @@ function update(dt) {
   if (G.resetArm > 0) G.resetArm -= dt;   // ticks while paused too: the reset button lives on the pause screen
   if (G.scene !== 'play' || G.paused || G.perks || G.jumpConfirm) return;
   G.avail = availableUpgrades();
-  if (!tutLive()) return;
+  if (!tutLive()) return;   // tutorial is explaining a panel: hold the action
+  checkLessons(dt);
   S.run.time += dt;
   if (perk('autovent') && G.heat >= TUNING.heat.max && G.phase === 'mining' && G.ast && G.ast.hp > G.ast.maxHp * 0.35) vent();   // Auto-Overdrive: only on rocks worth it
   if ((G.ctT = (G.ctT || 0) + dt) > 0.5) { G.ctT = 0; checkContracts(); }   // tutorial is explaining a panel: hold the action
@@ -967,6 +973,12 @@ function renderTitle() {
   const pulse = 0.6 + 0.4 * Math.sin(G.time * 4);
   text(hadSave ? `Click to continue  ·  ${S.mined} asteroids mined` : 'Click to start', cx, 520, { size: 26, weight: 700, align: 'center', color: `rgba(91,227,138,${pulse})` });
   text('Click weak spots  ·  click ship parts or press 1-4 to swap tools  ·  Space fires Overdrive  ·  P pause  ·  M mute', cx, 590, { size: 16, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  if (window.innerHeight > window.innerWidth || window.innerWidth < 760) {   // phones: the layout is built for a wide screen
+    const k = Math.min(2.4, Math.max(1, 0.55 / view.scale));   // the canvas is scaled down on phones, so scale the notice back up
+    rr(cx - 560, 630, 1120, 60 + 72 * k, 16); ctx.fillStyle = 'rgba(14,17,34,0.95)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,215,94,0.7)'; ctx.lineWidth = 2; ctx.stroke();
+    text(window.innerHeight > window.innerWidth ? 'Turn your phone sideways' : 'Best on a bigger screen', cx, 630 + 30 + 24 * k, { size: Math.round(20 * k), weight: 800, align: 'center', color: '#ffe9a8' });
+    text('Tap to play · drag the upgrade list to scroll', cx, 630 + 40 + 56 * k, { size: Math.round(14 * k), align: 'center', color: 'rgba(232,236,246,0.85)' });
+  }
 }
 
 function renderPlay() {
@@ -1023,7 +1035,7 @@ function drawPause() {
   text('SETTINGS', x, 384, { size: 11, weight: 700, color: 'rgba(232,236,246,0.6)' });
   button(x, 396, w, 40, { label: `Sound: ${S.settings.sound ? 'On' : 'Off'}   [M]`, on: () => { S.settings.sound = !S.settings.sound; save(); } });
   button(x, 444, w, 40, { label: `Screen shake: ${S.settings.shake ? 'On' : 'Off'}`, on: () => { S.settings.shake = !S.settings.shake; save(); } });
-  button(x, 492, w, 40, { label: 'Replay tutorial', on: () => { startTutorial(); } });
+  button(x, 492, w, 40, { label: 'Replay tutorial', on: () => { startTutorial(true); } });
   text('Controls: click weak spots · 1-4 swap tools · Space fires Overdrive', cx, 560, { size: 12, align: 'center', color: 'rgba(232,236,246,0.6)' });
   button(x, 600, w, 40, {
     label: G.resetArm > 0 ? 'Click again to erase everything' : 'Reset save…', border: '#ff7a6a',
@@ -1866,17 +1878,17 @@ const PRESTIGE = { valueDiv: 16, leftoverDiv: 30, speedTargetMin: 35, speedPerMi
 const perk = id => S.meta.perks[id] || 0;
 const PERK_BRANCHES = ['Mining', 'Fleet', 'Systems'];
 const PERKS = [
-  { id: 'claims', branch: 0, name: 'Rich Claims', max: 3, cost: [3, 5, 8], desc: l => `Every rock gives +15% ore per level. Now +${15 * l}%.` },
-  { id: 'precision', branch: 0, name: 'Precision Cutting', max: 2, cost: [2, 4], req: 'claims', desc: () => 'Weak spots deal 30% more damage and drop 30% more ore per level.' },
-  { id: 'magnet', branch: 0, name: 'Treasure Magnet', max: 2, cost: [3, 5], req: 'precision', desc: () => 'Treasure asteroids show up about 40% more often per level.' },
-  { id: 'salvage', branch: 0, name: 'Salvage Rig', max: 1, cost: [5], req: 'magnet', desc: () => 'Every rock also drops 15% extra of a random other ore.' },
-  { id: 'headstart', branch: 1, name: 'Head Start', max: 3, cost: [2, 4, 7], desc: l => `Start each run with ore in the hold. Level ${Math.max(1, l)}: ${headStartText(Math.max(1, l))}.` },
+  { id: 'claims', branch: 0, name: 'Rich Claims', max: 3, cost: [4, 6, 10], desc: l => `Every rock gives +15% ore per level. Now +${15 * l}%.` },
+  { id: 'precision', branch: 0, name: 'Precision Cutting', max: 2, cost: [2, 5], req: 'claims', desc: () => 'Weak spots deal 30% more damage and drop 30% more ore per level.' },
+  { id: 'magnet', branch: 0, name: 'Treasure Magnet', max: 2, cost: [4, 6], req: 'precision', desc: () => 'Treasure asteroids show up about 40% more often per level.' },
+  { id: 'salvage', branch: 0, name: 'Salvage Rig', max: 1, cost: [6], req: 'magnet', desc: () => 'Every rock also drops 15% extra of a random other ore.' },
+  { id: 'headstart', branch: 1, name: 'Head Start', max: 3, cost: [2, 5, 9], desc: l => `Start each run with ore in the hold. Level ${Math.max(1, l)}: ${headStartText(Math.max(1, l))}.` },
   { id: 'lance', branch: 1, name: 'Spare Lance', max: 1, cost: [2], req: 'headstart', desc: () => 'Start every run with the Thermal Lance fitted.' },
-  { id: 'shipwright', branch: 1, name: 'Guild Shipwright', max: 2, cost: [4, 7], req: 'lance', desc: () => 'New ships cost 15% less per level.' },
-  { id: 'drone', branch: 1, name: 'Drone Pilot', max: 1, cost: [6], req: 'shipwright', desc: () => 'One extra mining drone on every hull, from the very first rock.' },
-  { id: 'cool', branch: 2, name: 'Bigger Blast', max: 2, cost: [2, 4], desc: () => 'Overdrive blasts hit 25% harder per level.' },
-  { id: 'autovent', branch: 2, name: 'Auto-Overdrive', max: 1, cost: [4], req: 'cool', desc: () => 'Fires Overdrive by itself when it\'s full and the rock is worth it.' },
-  { id: 'thrust', branch: 2, name: 'Jump Engines', max: 1, cost: [4], req: 'autovent', desc: () => 'Start each run with Thrusters Mk II already fitted.' },
+  { id: 'shipwright', branch: 1, name: 'Guild Shipwright', max: 2, cost: [5, 9], req: 'lance', desc: () => 'New ships cost 15% less per level.' },
+  { id: 'drone', branch: 1, name: 'Drone Pilot', max: 1, cost: [8], req: 'shipwright', desc: () => 'One extra mining drone on every hull, from the very first rock.' },
+  { id: 'cool', branch: 2, name: 'Bigger Blast', max: 2, cost: [2, 5], desc: () => 'Overdrive blasts hit 25% harder per level.' },
+  { id: 'autovent', branch: 2, name: 'Auto-Overdrive', max: 1, cost: [5], req: 'cool', desc: () => 'Fires Overdrive by itself when it\'s full and the rock is worth it.' },
+  { id: 'thrust', branch: 2, name: 'Jump Engines', max: 1, cost: [5], req: 'autovent', desc: () => 'Start each run with Thrusters Mk II already fitted.' },
 ];
 const HEAD_START = [null, { iron: 60, ice: 60 }, { iron: 150, ice: 150, copper: 40 }, { iron: 300, ice: 300, copper: 120 }];
 const headStartText = l => Object.entries(HEAD_START[l]).map(([k, v]) => `${v} ${RES[k].name.toLowerCase()}`).join(', ');
@@ -2076,25 +2088,30 @@ function drawContracts(px) {
 // Tutorial: a short spotlight tour on the first run. Teaches by doing where it can (click a weak spot),
 // freezes the action while it explains the panels, is always skippable, and replays from the pause screen.
 // =====================================================================
+// Lessons: the first two run at the start; the rest appear the first time each thing matters.
+// "Replay tutorial" on the pause screen walks through all of them in order.
 const TUT = [
-  { live: true, rect: () => astRect(), title: 'Your ship mines on its own',
+  { id: 'mines', live: true, rect: () => astRect(), title: 'Your ship mines on its own',
     body: 'Your turrets cut the asteroid above you automatically. When it breaks, its ore is yours.' },
-  { live: true, rect: () => astRect(), title: 'Click the weak spots',
+  { id: 'weak', live: true, rect: () => astRect(), title: 'Click the weak spots',
     body: 'Glowing spots pop up on the rock. Click one now: it deals big bonus damage and drops extra ore.', wait: 'Click a weak spot, or press Next' },
-  { rect: () => ({ x: 0, y: 0, w: 570, h: 52 }), title: 'Your ore',
+  { id: 'ore', rect: () => ({ x: 0, y: 0, w: 570, h: 52 }), title: 'Your ore', when: () => S.res.iron >= 8,
     body: 'Every rock type gives a different ore. New ores unlock as you discover new kinds of rock.' },
-  { rect: () => ({ x: TUNING.PLAY_W, y: 53, w: 320, h: TUNING.H - 53 }), title: 'Spend ore on upgrades',
+  { id: 'upgrades', rect: () => ({ x: TUNING.PLAY_W, y: 53, w: 320, h: TUNING.H - 53 }), title: 'Spend ore on upgrades', when: () => G.avail.some(it => !it.locked && canAfford(it.cost)),
     body: 'Click a card to buy it. Each card shows exactly what changes, like x1.50 → x1.75. BUY NEXT marks the best pick.' },
-  { rect: () => { const r = rectToScreen(shipHotspots().tool); return { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 16 }; }, title: 'Swap tools',
+  { id: 'tools', rect: () => { const r = rectToScreen(shipHotspots().tool); return { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 16 }; }, title: 'Swap tools',
+    when: () => S.tools.length > 1 && G.phase === 'mining' && G.ast && toolMult(bestOwnedTool(G.ast.type), G.ast.type) > toolMult(S.tool, G.ast.type),
     body: 'Click your turrets or press 1-4. Each tool is FAST on some rocks and SLOW on others, so match it to the rock.' },
-  { rect: () => ({ x: 964, y: 4, w: 232, h: 46 }), title: 'Mining speed',
+  { id: 'speed', rect: () => ({ x: 964, y: 4, w: 232, h: 46 }), title: 'Mining speed', when: () => Object.keys(S.up).some(k => S.up[k] > 0) && S.hints.tutSeen.upgrades,
     body: 'Goes up every time you upgrade. The line under it tells you how well your current tool suits this rock.' },
-  { rect: () => ({ x: 650, y: 688, w: 224, h: 128 }), title: 'Overdrive',
+  { id: 'overdrive', rect: () => ({ x: 650, y: 688, w: 224, h: 128 }), title: 'Overdrive', when: () => G.heat >= TUNING.heat.max && G.phase === 'mining',
     body: 'Mining charges Overdrive. When the bar is full, press Space or click the button to blast a big chunk off the rock for extra ore.' },
-  { rect: () => ({ x: 8, y: 134, w: 212, h: 160 + previewCount() * 58 + 40 }), title: 'Plan ahead',
+  { id: 'plan', rect: () => ({ x: 8, y: 134, w: 212, h: 160 + previewCount() * 58 + 40 }), title: 'Plan ahead', when: () => S.mined >= 6,
     body: 'See the next rocks and the best tool for each. Your ship card shows how far every upgrade can go on this hull.' },
-  { rect: null, title: 'You\'re set', body: 'Reach the Colossus to unlock the Sector Jump: trade your fleet for Guild Charters and permanent perks. Replay this tour from pause (P).', last: true },
+  { id: 'final', rect: null, title: 'The long game', when: () => hullTier() >= 1,
+    body: 'Each new ship mines much faster. Reach the Colossus to unlock the Sector Jump: trade your fleet for Guild Charters and permanent perks.', last: true },
 ];
+
 function rrPath(x, y, w, h, r) {   // rounded rect added to the current path (no beginPath), for cut-outs
   ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
   ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
@@ -2102,10 +2119,29 @@ function rrPath(x, y, w, h, r) {   // rounded rect added to the current path (no
   ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
 }
 function astRect() { const r = (G.ast ? astScale(G.ast) : 110) * G.zoom + 24, c = toScreen(AST.x, AST.y); return { x: c.x - r, y: c.y - r, w: r * 2, h: r * 2, round: true }; }
-function startTutorial() { G.tut = { step: 0, t: 0 }; G.picker = null; G.paused = false; }
+// full = the whole tour in order (replay); otherwise just the intro, then lessons appear as things come up
+function startTutorial(full = false) {
+  S.hints.tutSeen = S.hints.tutSeen || {};
+  if (!full) { S.hints.tutDone = false; S.hints.tutSeen = {}; }
+  G.tut = { step: 0, t: 0, full }; G.picker = null; G.paused = false;
+}
+function checkLessons(dt) {
+  if (S.hints.tutDone || G.tut || G.scene !== 'play') return;
+  G.tutCool = (G.tutCool || 0) - dt;
+  if (G.tutCool > 0 || (G.ast && G.ast.type === 'treasure')) return;
+  const seen = S.hints.tutSeen || (S.hints.tutSeen = {});
+  if (!seen.mines) return;   // no intro on this save (an older player): stay quiet
+  const i = TUT.findIndex(l => l.when && !seen[l.id] && l.when());
+  if (i >= 0) { G.tut = { step: i, t: 0, single: true }; G.picker = null; sfx.click(); }
+  else if (TUT.every(l => seen[l.id])) { S.hints.tutDone = true; save(); }
+}
 function tutNext() {
   if (!G.tut) return;
   sfx.click();
+  const seen = S.hints.tutSeen || (S.hints.tutSeen = {});
+  seen[TUT[G.tut.step].id] = true;
+  if (G.tut.single) { G.tut = null; G.tutCool = 8; save(); return; }        // one contextual lesson done
+  if (!G.tut.full && G.tut.step >= 1) { G.tut = null; G.tutCool = 6; save(); return; }   // intro done; the rest come in context
   if (G.tut.step >= TUT.length - 1) return endTutorial();
   G.tut.step++; G.tut.t = 0;
 }
@@ -2137,7 +2173,8 @@ function drawTutorial() {
   ctx.globalAlpha = k;
   rr(x, y, w, h, 12); ctx.fillStyle = 'rgba(14,17,34,0.98)'; ctx.fill();
   ctx.strokeStyle = 'rgba(255,226,122,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
-  text(`${G.tut.step + 1} / ${TUT.length}`, x + w - 16, y + 26, { size: 12, align: 'right', color: 'rgba(232,236,246,0.6)' });
+  if (!G.tut.single) text(G.tut.full ? `${G.tut.step + 1} / ${TUT.length}` : `${G.tut.step + 1} / 2`, x + w - 16, y + 26, { size: 12, align: 'right', color: 'rgba(232,236,246,0.6)' });
+  else text('TIP', x + w - 16, y + 26, { size: 11, weight: 800, align: 'right', color: 'rgba(255,226,122,0.8)' });
   text(st.title, x + 16, y + 28, { size: 18, weight: 700, color: '#ffe9a8' });
   // wrap the body to the card (about 50 characters a line)
   font(14, 400);
@@ -2147,12 +2184,12 @@ function drawTutorial() {
   if (st.wait) text(st.wait, x + 16, y + 54 + lines.length * 20 + 2, { size: 12, weight: 600, color: 'rgba(255,226,122,0.85)' });
   ctx.globalAlpha = 1;
   G.tutButtons = [];
-  const bw = st.last ? 140 : 96;
-  button(x + w - bw - 12, y + h - 48, bw, 36, { label: st.last ? 'Start mining' : 'Next  →', active: true, on: tutNext });
+  const lbl = G.tut.single ? 'Got it' : st.last ? 'Start mining' : 'Next  →', bw = st.last && !G.tut.single ? 140 : 96;
+  button(x + w - bw - 12, y + h - 48, bw, 36, { label: lbl, active: true, on: tutNext });
   G.tutButtons.push(G.buttons.pop());
-  if (!st.last) {
+  if (!st.last || G.tut.single) {
     const sx = x + 12;
-    button(sx, y + h - 48, 88, 36, { label: 'Skip tour', on: () => { sfx.click(); endTutorial(); } });
+    button(sx, y + h - 48, G.tut.full ? 88 : 104, 36, { label: G.tut.full ? 'Skip tour' : 'Skip all tips', on: () => { sfx.click(); endTutorial(); } });
     G.tutButtons.push(G.buttons.pop());
   }
 }
@@ -2164,11 +2201,31 @@ function toVirtual(e) {
   const r = canvas.getBoundingClientRect();
   return { x: (e.clientX - r.left - view.ox) / view.scale, y: (e.clientY - r.top - view.oy) / view.scale };
 }
-canvas.addEventListener('pointermove', e => { G.mouse = toVirtual(e); });
+canvas.addEventListener('pointermove', e => {
+  G.mouse = toVirtual(e);
+  if (G.drag) {
+    const dy = G.mouse.y - G.drag.y0;
+    if (Math.abs(dy) > 8) G.drag.moved = true;
+    if (G.drag.moved) G.panelScroll = clamp(G.drag.s0 - dy, 0, G.panelMax || 0);
+  }
+});
 canvas.addEventListener('wheel', e => {
   const p = toVirtual(e);
   if (G.scene === 'play' && p.x > TUNING.PLAY_W && G.panelMax > 0) { e.preventDefault(); G.panelScroll = clamp((G.panelScroll || 0) + e.deltaY, 0, G.panelMax); }
 }, { passive: false });
+function clickButtons(p) {
+  for (let i = G.buttons.length - 1; i >= 0; i--) {   // last drawn = on top
+    const b = G.buttons[i];
+    if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return true; }
+  }
+  return false;
+}
+canvas.addEventListener('pointerup', () => {
+  if (!G.drag) return;
+  const d = G.drag; G.drag = null;
+  if (!d.moved) clickButtons(d.p);
+});
+canvas.addEventListener('pointercancel', () => { G.drag = null; });
 canvas.addEventListener('pointerdown', e => {
   e.preventDefault();
   SFX.unlock();
@@ -2185,10 +2242,13 @@ canvas.addEventListener('pointerdown', e => {
     const inside = r && (r.round ? Math.hypot(p.x - (r.x + r.w / 2), p.y - (r.y + r.h / 2)) <= r.w / 2 : pointIn(p, r.x, r.y, r.w, r.h));
     if (!inside) return;
   }
-  for (let i = G.buttons.length - 1; i >= 0; i--) {   // last drawn = on top
-    const b = G.buttons[i];
-    if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; }
+  // touch: a drag on the upgrade panel scrolls it; a tap (no drag) still buys, on release
+  if (e.pointerType !== 'mouse' && p.x > TUNING.PLAY_W && p.y > 96 && G.panelMax > 0) {
+    G.drag = { y0: p.y, s0: G.panelScroll || 0, moved: false, p };
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    return;
   }
+  if (clickButtons(p)) return;
   G.picker = null;
   if (G.phase === 'mining' && G.ast && p.x < TUNING.PLAY_W) {
     const wp = toWorld(p.x, p.y);
