@@ -1,0 +1,2311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Asteroid Miner prototype</title>
+<meta name="claude:search" content="A browser prototype of a spaceship mining tycoon game. Your ship mines random asteroids automatically while you click glowing weak spots, vent tool heat, switch tools to match each rock, and buy upgrades for thrusters, scanners and tools. Dark space scene drawn on canvas with the asteroid above and your ship below, which grows from a worn one-turret Prospector to a heavy grey-and-ochre Leviathan exhumer and finally a side-on Colossus capital ship with four colossal deck turrets, a processing block, a bridge tower and mining drones; drill probes on cables, plasma streams or pulsing cutting lasers mine the rock, and you click the ship's tool and scanner modules to swap them, particles and a side upgrade panel; similar to incremental idle and clicker games.">
+<style>
+  html, body { margin: 0; height: 100%; background: #05060c; overflow: hidden; touch-action: none; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+'use strict';
+
+// =====================================================================
+// 1. TUNING: every gameplay and feel number lives here
+// =====================================================================
+const TUNING = {
+  W: 1200, H: 900, PLAY_W: 880,
+  baseDps: 10,
+  timeCapSec: 25,               // no asteroid takes longer than this at base power, even with the worst tool
+  sizes: {
+    S: { hp: 150, yield: 12, r: 68, label: 'Small' },
+    M: { hp: 260, yield: 24, r: 90, label: 'Medium' },
+    L: { hp: 400, yield: 40, r: 112, label: 'Large' },
+  },
+  richMult: 3, richChance: 1 / 12, richFromSpawn: 9, largeFromSpawn: 12,
+  chunksPerAsteroid: 8,
+  typeWeights: { rocky: 45, icy: 30, metallic: 20, crystalline: 14 },   // crystalline only from the Excavator on
+  sizeWeights: { S: 35, M: 45, L: 20 },
+  tools: {
+    drill: { name: 'Drill',         mult: { rocky: 1.5,  icy: 0.5, metallic: 1.0, crystalline: 0.5, treasure: 1.25 }, color: '#f0b46a', sfx: 140 },
+    lance: { name: 'Thermal Lance', mult: { rocky: 1.0,  icy: 1.5, metallic: 0.5, crystalline: 0.5, treasure: 1.25 }, color: '#ff5a3c', sfx: 220 },
+    laser: { name: 'Laser Cutter',  mult: { rocky: 0.75, icy: 1.0, metallic: 1.5, crystalline: 1.0, treasure: 1.25 }, color: '#5ce1ff', sfx: 330 },
+    sonic: { name: 'Sonic Resonator', mult: { rocky: 0.5, icy: 0.75, metallic: 1.0, crystalline: 2.0, treasure: 1.25 }, color: '#ff7ad9', sfx: 440 },
+  },
+  travelTimes: [6, 4.5, 3.2, 2.2, 1.5],   // one thruster level per ship class
+  autofitDelay: [3, 1],         // seconds after arrival, by Auto-Fitter level
+  powerPerLevel: 0.25,
+  heat: { gainPerSec: 8, max: 100, coreRate: 0.25, blastFrac: 0.25, blastPerCore: 0.06, blastOre: 0.2 },   // Overdrive: mining charges it, Space fires a blast
+  weak: { intervalMin: 2.5, intervalMax: 4, life: 2.2, bonusDmg: 0.10, bonusDmgPerSensor: 0.04, bonusYield: 0.15, clickRadius: 32, sensorIntervalMult: 0.2, firstDelay: 1.5 },
+  tapDmgFrac: 0.005,
+  scanner: { bias: [1.5, 2, 3], preview: [1, 2, 3] },
+  treasure: { fromSpawn: 12, minGap: 7, chance: 0.14, maxGap: 18, time: 20, yieldMult: 3, weakEvery: [0.8, 1.3] },
+  juice: { shakeChunk: 2, shakeWeak: 4, shakeShatter: 7, hitStop: 0.06, maxParticles: 500, flyerDur: 0.65 },
+};
+
+const RES = {
+  iron:   { name: 'Iron',   color: '#c4beb6' },
+  ice:    { name: 'Ice',    color: '#8fdcff' },
+  copper: { name: 'Copper', color: '#ee8d4c' },
+  crystal: { name: 'Crystal', color: '#ff7ad9' },
+};
+const TYPES = {
+  rocky:    { name: 'Rocky',    res: 'iron',   fill: '#6e6156', edge: '#a8988a', detail: '#857566' },
+  icy:      { name: 'Icy',      res: 'ice',    fill: '#5e8fb0', edge: '#c8efff', detail: '#9fd6f2' },
+  metallic: { name: 'Metallic', res: 'copper', fill: '#6f4a32', edge: '#e89a62', detail: '#c97a45' },
+  treasure: { name: 'Treasure', res: 'mix', fill: '#6e5418', edge: '#ffd75e', detail: '#fff1a8' },
+  crystalline: { name: 'Crystalline', res: 'crystal', fill: '#4a2f63', edge: '#ffa3ea', detail: '#ffd6f5' },
+};
+const SCANNERS = {
+  basic:   { name: 'Basic',   boost: [],                    color: '#9aa3b8' },
+  ferrous: { name: 'Ferrous', boost: ['rocky', 'metallic'], color: '#ee8d4c' },
+  cryo:    { name: 'Cryo',    boost: ['icy'],               color: '#8fdcff' },
+  prism:   { name: 'Prism',   boost: ['crystalline'],       color: '#ff7ad9' },
+};
+// Ship hulls: each tier adds mining turrets, reaches richer asteroid fields and raises upgrade limits
+const HULLS = [
+  { name: 'Prospector',   turrets: 1, hpMult: 1,   yieldMult: 1,   desc: 'An old one-turret miner.' },
+  { name: 'Excavator',    turrets: 2, hpMult: 1.6, yieldMult: 2.5, desc: '2 turrets, richer rocks, higher upgrade limits.' },
+  { name: 'Leviathan',    turrets: 4, hpMult: 3.2, yieldMult: 9, desc: 'An ore barge: 4 strip miners on a port rail, room for 3 drones.' },
+  { name: 'Colossus',     turrets: 6, turretPower: 1.4, hpMult: 5.5, yieldMult: 20, rMult: 1.35, desc: 'A capital mining ship: 6 heavy strip miners.' },
+];
+// Highest level of each upgrade that each hull can fit
+const PACE = { upg: 1.35, ref: 400, hull: [1.3, 1.75, 2.2] };
+const CAPS = { thruster: [1, 2, 3, 4], heatsink: [1, 3, 4, 4], power: [3, 5, 7, 8], scantier: [0, 1, 2, 2], sensor: [1, 2, 2, 2], autofit: [0, 1, 2, 2], survey: [1, 2, 3, 3], dronebay: [0, 1, 3, 4], dronetune: [0, 1, 2, 2] };
+// Ship-unit geometry per hull: turret x positions and y, scanner dish, radiator mount x, engines [x, y, width, flame scale]
+const HULL_GEOM = [
+  { turrets: [0], ty: -58, ts: 1, dish: [-18, -22], radX: 37, toolLights: [-9, 25, 6], engines: [[-10, 55, 4, 1], [10, 55, 4, 1], [-31, 17, 2.4, 0.5], [31, 17, 2.4, 0.5]] },
+  { turrets: [[-44, -52], [44, -52]], ty: -52, ts: 1.05, dish: [-43, 32], radX: 58, label: [-64, 40], toolLabel: [70, -96], toolLights: [-10.5, 33, 7], engines: [[-14, 65, 5, 1], [0, 65, 5, 1.1], [14, 65, 5, 1], [-43, 61, 5, 0.85], [43, 61, 5, 0.85]] },
+  { turrets: [[-66, -54], [-24, -54], [18, -54], [60, -54]], ty: -54, ts: 1.3, dish: [-105, -40], label: [-124, -44], toolLabel: [92, -92], toolLights: [-82, -37, 9], vents: [-81, 31, 168, 6, 4],
+    engines: [[-129, -15, 8, 1.3, 'L'], [-129, 15, 8, 1.3, 'L']] },
+  { turrets: [[-160, -62], [-100, -62], [-40, -62], [60, -40], [105, -40], [150, -40]], ty: -62, ts: 1.35, dish: [-274, -60], label: [-306, -64], toolLabel: [178, -84], toolLights: [-292, -28, 9], vents: [26, 27, 150, 6, 4],
+    engines: [[-328, -24, 9, 1.5, 'L'], [-328, 0, 9, 1.5, 'L'], [-328, 24, 9, 1.5, 'L']] },
+];
+// Camera: pulls back for the Colossus so the capital ship fits
+const CAM = { cx: 440, cy: 460 };
+const zoomTarget = () => [1, 0.86, 0.8, 0.72][hullTier()];   // the camera pulls back as the ships grow
+const toScreen = (x, y) => ({ x: CAM.cx + (x - CAM.cx) * G.zoom, y: CAM.cy + (y - CAM.cy) * G.zoom });
+const toWorld = (x, y) => ({ x: CAM.cx + (x - CAM.cx) / G.zoom, y: CAM.cy + (y - CAM.cy) / G.zoom });
+function rectToScreen(r) {
+  const p = toScreen(r.x, r.y), o = { x: p.x, y: p.y, w: r.w * G.zoom, h: r.h * G.zoom };
+  if (r.cx !== undefined) { const c = toScreen(r.cx, r.cy); o.cx = c.x; o.cy = c.y; }
+  return o;
+}
+const TOOL_ORDER = ['drill', 'lance', 'laser', 'sonic'];
+const SCANNER_ORDER = ['basic', 'ferrous', 'cryo', 'prism'];
+// The first asteroids are scripted so new things arrive one at a time (see the variation plan)
+const SCRIPT = [
+  ['rocky', 'S'], ['icy', 'S'], ['rocky', 'M'], ['icy', 'M'], ['metallic', 'M'],
+  ['rocky', 'M'], ['icy', 'M'], ['metallic', 'M'], ['rocky', 'M', true],
+];
+const SHIP = { x: 440, y: 705, k: 1.3 };   // the ship points up at the asteroid; k = draw scale
+const AST = { x: 440, y: 320 };
+const RES_POS = { iron: { x: 25, y: 26 }, ice: { x: 165, y: 26 }, copper: { x: 305, y: 26 }, crystal: { x: 445, y: 26 } };
+const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+// =====================================================================
+// 2. Helpers
+// =====================================================================
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const easeOut = t => 1 - Math.pow(1 - t, 3);
+function pickWeighted(w) {
+  let tot = 0;
+  for (const k in w) tot += w[k];
+  let r = Math.random() * tot;
+  for (const k in w) { r -= w[k]; if (r < 0) return k; }
+  return Object.keys(w).find(k => w[k] > 0);
+}
+const pointIn = (p, x, y, w, h) => p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+const costTotal = c => Object.values(c).reduce((a, b) => a + b, 0);
+const canAfford = c => Object.keys(c).every(k => S.res[k] >= c[k]);
+const scaleCost = (base, f, l) => Object.fromEntries(Object.entries(base).map(([k, v]) => [k, Math.round(v * Math.pow(f, l))]));
+
+// =====================================================================
+// 3. Save data (persistent) and saving
+// =====================================================================
+const SAVE_KEY = 'asteroid-miner-old-v1';
+function newSave() {
+  return {
+    v: 1,
+    res: { iron: 0, ice: 0, copper: 0, crystal: 0 },
+    up: {},
+    tools: ['drill'], tool: 'drill',
+    scanners: ['basic'], scanner: 'basic',
+    mined: 0, seenMetallic: false, seenCrystal: false,
+    hints: {},
+    settings: { sound: true, shake: true },
+    meta: { jumps: 0, sector: 1, charters: 0, totalCharters: 0, perks: {}, bestTime: null },
+    run: newRun(),
+  };
+}
+function load() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d || d.v !== 1) return null;
+    const s = newSave();
+    Object.assign(s, d);
+    s.res = Object.assign(newSave().res, d.res);
+    s.settings = Object.assign(newSave().settings, d.settings);
+    s.hints = d.hints || {};
+    s.meta = Object.assign(newSave().meta, d.meta); s.meta.perks = (d.meta && d.meta.perks) || {};
+    s.run = Object.assign(newRun(), d.run);
+    if (!d.run) s.run.legacy = true;   // saved before run tracking existed: no timer, so no speed bonus
+    if (!('hull' in s.up)) {   // saves from before hulls existed: keep their upgrades by granting the hull that fits them
+      const over = Object.keys(CAPS).some(k => (s.up[k] || 0) > CAPS[k][0]) || s.scanners.length > 1;
+      if (over) s.up.hull = 1;
+    }
+    if ((s.up.thruster || 0) > 4) s.up.thruster = 4;   // thrusters went from 5 small levels to 4 big ones
+    if (!s.tools.includes(s.tool)) s.tool = 'drill';
+    if (!s.scanners.includes(s.scanner)) s.scanner = 'basic';
+    return s;
+  } catch (e) { return null; }
+}
+function save() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) { /* storage blocked: keep playing in memory */ }
+}
+const loaded = load();
+let S = loaded || newSave();
+let hadSave = S.mined > 0;
+const lvl = id => S.up[id] || 0;
+const hullTier = () => lvl('hull');
+const geom = () => HULL_GEOM[hullTier()];
+
+// =====================================================================
+// 4. Upgrades
+// =====================================================================
+const UPGRADES = [
+  { id: 'hull', max: 3, hull: true, name: l => `New ship: ${HULLS[l + 1].name}`, desc: l => HULLS[l + 1].desc,
+    cost: l => [{ iron: 115, ice: 100, copper: 70 }, { iron: 235, ice: 250, copper: 160, crystal: 120 }, { iron: 1070, ice: 1350, copper: 740, crystal: 490 }][l], req: () => S.mined >= 6 },
+  { id: 'lance', max: 1, name: () => 'Thermal Lance', desc: () => 'New tool. x1.5 speed on icy asteroids.',
+    cost: () => ({ iron: 30 }), req: () => true, apply: () => S.tools.push('lance') },
+  { id: 'thruster', max: 4, name: l => `Thrusters Mk ${ROMAN[l + 1]}`,
+    desc: l => `Travel time ${TUNING.travelTimes[l]}s → ${TUNING.travelTimes[l + 1]}s between rocks.`,
+    cost: l => [{ iron: 40, ice: 30 }, { iron: 110, ice: 130, copper: 50 }, { iron: 240, ice: 320, copper: 150 }, { iron: 500, ice: 700, copper: 300, crystal: 120 }][l],
+    req: () => lvl('lance') >= 1 || S.mined >= 4 },
+  { id: 'heatsink', max: 4, name: l => `Overdrive Core ${ROMAN[l]}`, desc: l => `Charge ${chargeSecs(l).toFixed(0)}s → ${chargeSecs(l + 1).toFixed(0)}s; blast ${Math.round(100 * blastFrac(l))}% → ${Math.round(100 * blastFrac(l + 1))}% of a rock.`,
+    cost: l => scaleCost({ ice: 40, iron: 20 }, 1.9, l), req: () => S.hints.vented || S.mined >= 5 },
+  { id: 'laser', max: 1, name: () => 'Laser Cutter', desc: () => 'New tool. x1.5 speed on metallic asteroids.',
+    cost: () => ({ iron: 80, ice: 30 }), req: () => S.seenMetallic, apply: () => S.tools.push('laser') },
+  { id: 'sonic', max: 1, name: () => 'Sonic Resonator', desc: () => 'New tool. x2 speed on crystalline rocks.',
+    cost: () => ({ iron: 120, ice: 100, copper: 90 }), req: () => S.seenCrystal, apply: () => S.tools.push('sonic') },
+  { id: 'prism', max: 1, name: () => 'Prism Scanner', desc: () => 'Find more crystalline rocks (crystal).',
+    cost: () => ({ iron: 105, ice: 35, copper: 60, crystal: 15 }), minHull: 1, req: () => S.seenCrystal, apply: () => S.scanners.push('prism') },
+  { id: 'survey', max: 3, name: l => `Survey Array ${ROMAN[l]}`, desc: l => `Rich veins ${Math.round(100 * TUNING.richChance * (1 + 0.6 * l))}% → ${Math.round(100 * TUNING.richChance * (1 + 0.6 * (l + 1)))}% of rocks; more large ones.`,
+    cost: l => [{ iron: 75, ice: 50, copper: 30 }, { iron: 110, ice: 125, copper: 90, crystal: 25 }, { iron: 390, ice: 390, copper: 240, crystal: 100 }][l], req: () => S.mined >= 9 },
+  { id: 'dronebay', max: 4, name: l => `Mining Drone ${ROMAN[l]}`, desc: () => `Drones ${droneCount()} → ${droneCount() + 1}. Each harvests ore and pops weak spots.`,
+    cost: l => [{ iron: 110, ice: 95, copper: 80, crystal: 20 }, { iron: 245, ice: 240, copper: 180, crystal: 70 }, { iron: 420, ice: 410, copper: 300, crystal: 130 }, { iron: 790, ice: 850, copper: 600, crystal: 300 }][l], req: () => S.mined >= 10 },
+  { id: 'dronetune', max: 2, name: l => `Drone Upgrade ${ROMAN[l]}`, desc: l => `Drone harvest every ~${(3 * DRONE_TUNE[l]).toFixed(1)}s → ~${(3 * DRONE_TUNE[l + 1]).toFixed(1)}s; more zaps.`,
+    cost: l => [{ iron: 175, ice: 75, copper: 150, crystal: 50 }, { iron: 390, ice: 225, copper: 350, crystal: 150 }][l], req: () => lvl('dronebay') >= 1 },
+  { id: 'power', max: 8, name: l => `Tool Power ${ROMAN[l]}`, desc: l => `All tools: x${(1 + TUNING.powerPerLevel * l).toFixed(2)} → x${(1 + TUNING.powerPerLevel * (l + 1)).toFixed(2)} mining speed.`,
+    cost: l => scaleCost({ iron: 35, ice: 12, copper: 14 }, 1.7, l), req: () => S.seenMetallic },
+  { id: 'sensor', max: 2, name: l => `Weak-Spot Sensor ${ROMAN[l]}`, desc: l => `Weak-spot hit ${Math.round(100 * (TUNING.weak.bonusDmg + TUNING.weak.bonusDmgPerSensor * l))}% → ${Math.round(100 * (TUNING.weak.bonusDmg + TUNING.weak.bonusDmgPerSensor * (l + 1)))}% of a rock; more spots.`,
+    cost: l => [{ iron: 55, ice: 15, copper: 40 }, { iron: 155, copper: 120, ice: 160 }][l], req: () => S.mined >= 7 },
+  { id: 'ferrous', max: 1, name: () => 'Ferrous Scanner', desc: () => 'More rocky and metallic rocks (iron, copper).',
+    cost: () => ({ iron: 50, ice: 20, copper: 15 }), minHull: 1, req: () => S.mined >= 8, apply: () => S.scanners.push('ferrous') },
+  { id: 'cryo', max: 1, name: () => 'Cryo Scanner', desc: () => 'Find more icy asteroids (ice).',
+    cost: () => ({ ice: 60, iron: 30 }), minHull: 1, req: () => S.mined >= 8, apply: () => S.scanners.push('cryo') },
+  { id: 'autofit', max: 2, name: l => `Auto-Fitter ${ROMAN[l]}`,
+    desc: l => `Fits the best tool ${TUNING.autofitDelay[l]}s after reaching a rock.`,
+    cost: l => [{ iron: 110, ice: 125, copper: 100, crystal: 30 }, { iron: 600, ice: 650, copper: 450, crystal: 185 }][l], req: () => S.tools.includes('laser') && S.mined >= 10 },
+  { id: 'scantier', max: 2, name: l => `Scanner Mk ${ROMAN[l + 1]}`,
+    desc: l => `Scanner bias x${TUNING.scanner.bias[l + 1]}; see ${TUNING.scanner.preview[l + 1]} asteroids ahead.`,
+    cost: l => [{ iron: 100, copper: 45, ice: 75 }, { iron: 300, copper: 150, ice: 310, crystal: 30 }][l], req: () => S.scanners.length > 1 },
+];
+function availableUpgrades() {
+  // locked = index of the hull needed for the next level (0 = can buy now)
+  const t = hullTier(), items = [];
+  for (const u of UPGRADES) {
+    const l = lvl(u.id);
+    if (l >= u.max || !u.req()) continue;
+    let locked = 0;
+    if ((u.minHull || 0) > t) locked = u.minHull;
+    else if (CAPS[u.id] && l >= CAPS[u.id][t]) locked = CAPS[u.id].findIndex(c => c > l);
+    let cost = u.cost(l);
+    // pacing: cheap early buys stay cheap, expensive ones scale up (a first run should take ~25-30 min)
+    const tot = Object.values(cost).reduce((a, v) => a + v, 0);
+    const f = u.hull ? PACE.hull[l] : 1 + PACE.upg * Math.min(1, tot / PACE.ref);
+    if (f !== 1) cost = Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, Math.round(v * f / 5) * 5 || v]));
+    if (u.hull && perk('shipwright')) cost = Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, Math.round(v * (1 - 0.15 * perk('shipwright')))]));
+    items.push({ u, l, cost, name: u.name(l), desc: u.desc(l), locked });
+  }
+  return items.sort((a, b) => (a.locked - b.locked) || (costTotal(a.cost) - costTotal(b.cost)));
+}
+
+// Derived stats
+const travelTime = () => TUNING.travelTimes[lvl('thruster')];
+const dpsMult = () => 1 + TUNING.powerPerLevel * lvl('power');
+const heatGain = () => TUNING.heat.gainPerSec * (1 + TUNING.heat.coreRate * lvl('heatsink'));   // Overdrive charge per second of mining
+const chargeSecs = l => TUNING.heat.max / (TUNING.heat.gainPerSec * (1 + TUNING.heat.coreRate * l));
+const blastFrac = (l = lvl('heatsink')) => (TUNING.heat.blastFrac + TUNING.heat.blastPerCore * l) * (1 + 0.25 * perk('cool'));
+const scanBias = () => TUNING.scanner.bias[lvl('scantier')];
+const previewCount = () => TUNING.scanner.preview[lvl('scantier')];
+const toolMult = (tool, type) => TUNING.tools[tool].mult[type];
+const bestOwnedTool = type => S.tools.reduce((b, t) => (toolMult(t, type) > toolMult(b, type) ? t : b), S.tools[0]);
+const miningSpeed = () => TUNING.baseDps * HULLS[hullTier()].turrets * (HULLS[hullTier()].turretPower || 1) * dpsMult() * (1 + (0.1 + 0.06 * lvl('dronetune')) * droneCount());
+const effDps = a => Math.max(TUNING.baseDps * toolMult(S.tool, a.type) * HULLS[hullTier()].turrets * (HULLS[hullTier()].turretPower || 1), a.maxHp / TUNING.timeCapSec) * dpsMult() * (1 + (0.1 + 0.06 * lvl('dronetune')) * droneCount());
+
+// =====================================================================
+// 5. Audio (Web Audio, generated sounds; unlocked on first click)
+// =====================================================================
+const SFX = {
+  ctx: null, noiseBuf: null,
+  unlock() {
+    if (!this.ctx) {
+      try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+      const len = this.ctx.sampleRate;
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = this.noiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  },
+  ok() { return this.ctx && S.settings.sound; },
+  tone(f, d, type = 'sine', v = 0.1, f2 = null, delay = 0) {
+    if (!this.ok()) return;
+    const t = this.ctx.currentTime + delay;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, t);
+    if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + d);
+    g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(g).connect(this.ctx.destination); o.start(t); o.stop(t + d + 0.02);
+  },
+  noise(d, v = 0.2, freq = 1000, type = 'bandpass') {
+    if (!this.ok()) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource(); src.buffer = this.noiseBuf;
+    const f = this.ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    src.connect(f).connect(g).connect(this.ctx.destination); src.start(t); src.stop(t + d + 0.02);
+  },
+};
+const vary = f => f * (0.92 + Math.random() * 0.16);
+const sfx = {
+  chunk: type => {
+    if (type === 'treasure') { SFX.tone(vary(1320), 0.12, 'square', 0.03); SFX.tone(vary(1760), 0.15, 'sine', 0.04, null, 0.05); }
+    else if (type === 'crystalline') { SFX.tone(vary(1500), 0.25, 'sine', 0.045); SFX.tone(vary(2250), 0.3, 'sine', 0.035, null, 0.04); }
+    else if (type === 'icy') { SFX.noise(0.12, 0.18, 5000, 'highpass'); SFX.tone(vary(2200), 0.12, 'triangle', 0.04); SFX.tone(vary(3100), 0.09, 'sine', 0.03, null, 0.03); }
+    else if (type === 'metallic') { SFX.tone(vary(320), 0.25, 'square', 0.035, 250); SFX.tone(vary(870), 0.3, 'sine', 0.04); SFX.noise(0.08, 0.15, 2500); }
+    else { SFX.noise(0.14, 0.25, vary(800)); SFX.tone(vary(120), 0.12, 'triangle', 0.12, 60); }
+  },
+  weak: c => { const k = Math.pow(1.07, Math.min(c, 8)); SFX.tone(700 * k, 0.16, 'square', 0.06, 1400 * k); SFX.noise(0.1, 0.15, 3000); },
+  tap: () => SFX.tone(vary(320), 0.04, 'triangle', 0.05),
+  collect: c => SFX.tone(900 + Math.min(c, 16) * 45, 0.05, 'sine', 0.045),
+  shatter: type => {
+    if (type === 'crystalline') { [1046, 1318, 1568, 2093, 2637].forEach((f, i) => SFX.tone(f, 0.6, 'sine', 0.05, null, i * 0.06)); SFX.noise(0.5, 0.15, 6000, 'highpass'); }
+    else if (type === 'icy') { SFX.noise(0.7, 0.3, 4500, 'highpass'); [2600, 2100, 1700, 1400, 1100].forEach((f, i) => SFX.tone(vary(f), 0.25, 'triangle', 0.04, null, i * 0.05)); }
+    else if (type === 'metallic') { SFX.tone(180, 0.6, 'square', 0.05, 90); SFX.tone(540, 0.7, 'sine', 0.06); SFX.tone(1230, 0.5, 'sine', 0.03); SFX.noise(0.4, 0.25, 1800); SFX.noise(0.9, 0.1, 6000, 'highpass'); }
+    else { SFX.noise(0.6, 0.4, 350, 'lowpass'); SFX.tone(200, 0.45, 'sine', 0.15, 70); }
+    SFX.tone(1320, 0.5, 'sine', 0.04, null, 0.12); SFX.tone(1760, 0.5, 'sine', 0.03, null, 0.2);
+  },
+  vent: () => SFX.noise(0.6, 0.22, 3500, 'highpass'),
+  blast: () => { SFX.tone(70, 0.6, 'sawtooth', 0.1, 30); SFX.tone(420, 0.25, 'square', 0.04, 1200); SFX.noise(0.7, 0.25, 900, 'lowpass'); },
+  overheat: () => { SFX.tone(220, 0.35, 'sawtooth', 0.07, 80); SFX.noise(0.4, 0.15, 2500, 'highpass'); },
+  buy: () => { [523, 659, 784, 1047].forEach((f, i) => SFX.tone(f, 0.3, 'triangle', 0.07, null, i * 0.07)); },
+  swap: () => { SFX.tone(170, 0.07, 'square', 0.05); SFX.noise(0.06, 0.12, 2200); },
+  beam: () => SFX.tone(vary(TUNING.tools[S.tool].sfx), 0.06, 'sawtooth', 0.012),
+  arrive: () => SFX.tone(300, 0.25, 'sine', 0.06, 520),
+  click: () => SFX.tone(600, 0.04, 'sine', 0.04),
+  deny: () => SFX.tone(160, 0.12, 'square', 0.04, 120),
+};
+
+// =====================================================================
+// 6. Runtime state (not saved)
+// =====================================================================
+let G;
+function initRuntime() {
+  G = {
+    scene: G ? G.scene : 'title', paused: false, time: G ? G.time : 0,
+    phase: 'mining', ast: null, zoom: 1, sinceTreasure: 0, escapeFx: null, next: null, queue: [], travelT: 0, spawned: S.mined,
+    heat: 0, stall: 0, ventCd: 0, weak: [], weakTimer: TUNING.weak.firstDelay,
+    combo: 0, comboT: 0, autoT: 0, drones: [], droneZapT: 3, hitstop: 0, shake: 0,
+    particles: [], flyers: [], popups: [],
+    disp: { ...S.res }, pop: { iron: 0, ice: 0, copper: 0, crystal: 0 },
+    shipGlow: 0, toolSwap: 0, beamTick: 0, collectChain: 0, collectT: 0,
+    starSpeed: 25, stars: G ? G.stars : makeStars(),
+    fx: { probe: 0, cuts: [] }, picker: null, buttons: [], mouse: { x: -1, y: -1 }, avail: [], hint: '', resetArm: 0, debug: G ? G.debug : false, fps: 60,
+  };
+  G.zoom = zoomTarget();
+  G.ast = genAsteroid();
+  onArrive(G.ast, true);
+  fillQueue();
+}
+function makeStars() {
+  return Array.from({ length: 170 }, () => ({ x: Math.random() * TUNING.W, y: rand(52, TUNING.H), z: rand(0.15, 1) }));
+}
+
+// =====================================================================
+// 7. Asteroids
+// =====================================================================
+function genAsteroid() {
+  const i = G.spawned++;
+  let type, size, rich = false;
+  const TR = TUNING.treasure;
+  G.sinceTreasure++;
+  if (G.forceCrystal) {
+    G.forceCrystal = false; type = 'crystalline'; size = 'M';
+  } else if (i >= TR.fromSpawn && G.sinceTreasure >= TR.minGap && (Math.random() < TR.chance * (1 + 0.4 * perk('magnet')) || G.sinceTreasure >= TR.maxGap - 3 * perk('magnet'))) {
+    G.sinceTreasure = 0; type = 'treasure'; size = 'L';
+  } else if (i < SCRIPT.length) {
+    [type, size, rich = false] = SCRIPT[i];
+  } else {
+    const w = { ...TUNING.typeWeights };
+    if (hullTier() < 1) w.crystalline = 0;
+    for (const t of SCANNERS[S.scanner].boost) w[t] *= scanBias();
+    type = pickWeighted(w);
+    const sw = { ...TUNING.sizeWeights };
+    sw.L += 15 * lvl('survey'); sw.S = Math.max(5, sw.S - 8 * lvl('survey'));   // Survey Array: bigger rocks
+    if (i < TUNING.largeFromSpawn) sw.L = 0;
+    size = pickWeighted(sw);
+    rich = i >= TUNING.richFromSpawn && Math.random() < TUNING.richChance * (1 + 0.6 * lvl('survey'));   // Survey Array: more rich veins
+  }
+  const sz = TUNING.sizes[size], H = HULLS[hullTier()], rM = H.rMult || 1;
+  const n = 11 + Math.floor(Math.random() * 5);
+  const pts = Array.from({ length: n }, (_, k) => ({ a: (k / n) * Math.PI * 2 + rand(-0.12, 0.12), r: rand(0.8, 1.08) }));
+  const craters = Array.from({ length: 3 + Math.floor(Math.random() * 3) }, () => ({ a: rand(0, 6.283), d: rand(0, 0.55), r: rand(0.08, 0.18) }));
+  const veins = Array.from({ length: 4 }, () => ({ a: rand(0, 6.283), d: rand(0.1, 0.6), l: rand(0.15, 0.35) }));
+  if (type === 'treasure') {   // tough enough that you need to click weak spots to crack it in time
+    const hp = TUNING.sizes.M.hp * H.hpMult * 1.3;
+    return {
+      type, size, rich: false, maxHp: hp, hp, r: sz.r * rM, yield: Math.round(TUNING.sizes.M.yield * H.yieldMult * TUNING.treasure.yieldMult * (1 + 0.15 * perk('claims'))), given: 0, chunk: 0,
+      pts, craters, veins, cracks: [], rot: rand(0, 6.283), spin: rand(-0.15, 0.15), flash: 0, wobble: 0, timeLeft: TUNING.treasure.time,
+    };
+  }
+  return {
+    type, size, rich, maxHp: sz.hp * H.hpMult, hp: sz.hp * H.hpMult, r: sz.r * rM,
+    yield: Math.round(sz.yield * H.yieldMult * (rich ? TUNING.richMult : 1) * (1 + 0.15 * perk('claims'))), given: 0, chunk: 0,
+    pts, craters, veins, cracks: [], rot: rand(0, 6.283), spin: rand(-0.15, 0.15), flash: 0, wobble: 0,
+  };
+}
+function fillQueue() {
+  while (G.queue.length < previewCount()) G.queue.push(genAsteroid());
+}
+function resetMiningFx() {
+  G.fx.probe = 0;
+  const n = geom().turrets.length;
+  G.fx.cuts = geom().turrets.map((_, i) => newCut(i, n));
+}
+function onArrive(a, silent) {
+  resetMiningFx();
+  G.autoT = 0;
+  if (a.type === 'metallic' && !S.seenMetallic) { S.seenMetallic = true; save(); }
+  if (a.type === 'crystalline' && !S.seenCrystal) { S.seenCrystal = true; save(); }
+  G.weakTimer = a.type === 'treasure' ? 0.4 : TUNING.weak.firstDelay;
+  if (!silent) { sfx.arrive(); if (a.type === 'treasure') { [784, 988, 1175, 1568].forEach((f, i) => SFX.tone(f, 0.18, 'triangle', 0.06, null, i * 0.08)); popup(AST.x, AST.y - 160, 'TREASURE ASTEROID!', '#ffd75e', 28, 1.8); } }
+}
+const astScale = a => (0.72 + 0.28 * (a.hp / a.maxHp)) * a.r;
+
+function damage(amount) {
+  const a = G.ast;
+  if (!a || a.hp <= 0) return;
+  a.hp -= amount;
+  const per = a.maxHp / TUNING.chunksPerAsteroid;
+  while (a.chunk < TUNING.chunksPerAsteroid - 1 && a.maxHp - a.hp >= (a.chunk + 1) * per) {
+    a.chunk++;
+    breakChunk(a);
+  }
+  if (a.hp <= 0) shatter(a);
+}
+// ---- Material break-up: rock crumbles, ice shatters like glass, metal tears into hot plates
+const rockPoly = r => { const n = 5 + Math.floor(Math.random() * 3); return Array.from({ length: n }, (_, i) => { const a = (i / n) * 6.283 + rand(-0.3, 0.3), d = r * rand(0.6, 1.1); return [Math.cos(a) * d, Math.sin(a) * d]; }); };
+const shardPoly = len => { const w = len * rand(0.18, 0.32); return [[-len * 0.5, -w * 0.2], [len * 0.5, 0], [-len * 0.3, w]]; };
+const platePoly = sz => [[-sz, -sz * 0.5], [sz * 0.8, -sz * 0.6], [sz, sz * 0.4], [-sz * 0.6, sz * 0.6]];
+function materialBurst(type, x, y, ang, k = 1) {
+  // ang = main direction of the burst (null = every direction); k scales the amount and speed
+  const T = TYPES[type], dir = () => (ang === null ? rand(0, 6.283) : ang + rand(-0.9, 0.9));
+  if (type === 'rocky') {
+    for (let i = 0; i < 4 * k; i++) { const d = dir(), sp = rand(50, 150) * Math.sqrt(k); spawnParticle({ x, y, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, life: rand(0.7, 1.3), kind: 'frag', pts: rockPoly(rand(3, 8)), fill: T.fill, edge: T.edge, drag: 0.8, crumble: true, spin: rand(-4, 4) }); }
+    for (let i = 0; i < 4 * k; i++) spawnParticle({ x: x + rand(-8, 8), y: y + rand(-8, 8), vx: rand(-40, 40), vy: rand(-40, 40), life: rand(0.8, 1.4), size: rand(5, 10), color: 'rgba(150,128,105,0.5)', kind: 'steam', drag: 1.2 });
+  } else if (type === 'icy') {
+    for (let i = 0; i < 7 * k; i++) { const d = dir(), sp = rand(150, 330) * Math.sqrt(k); spawnParticle({ x, y, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, life: rand(0.4, 0.8), kind: 'frag', pts: shardPoly(rand(6, 14)), fill: 'rgba(200,238,255,0.75)', drag: 1.6, glass: true, rot: d, spin: rand(-3, 3) }); }
+    for (let i = 0; i < 8 * k; i++) spawnParticle({ x, y, vx: rand(-130, 130), vy: rand(-130, 130), life: rand(0.3, 0.8), size: rand(2, 3.5), color: '#ffffff', kind: 'glint', drag: 2 });
+    for (let i = 0; i < 2 * k; i++) spawnParticle({ x, y, vx: rand(-30, 30), vy: rand(-30, 30), life: rand(0.8, 1.4), size: rand(6, 12), color: 'rgba(225,245,255,0.45)', kind: 'steam', drag: 1 });
+  } else if (type === 'treasure') {   // gold sparks and gems of every colour
+    for (let i = 0; i < 6 * k; i++) { const d = dir(), sp = rand(120, 300) * Math.sqrt(k), c = ['#ffd75e', '#c4beb6', '#8fdcff', '#ee8d4c', '#ff7ad9'][Math.floor(Math.random() * 5)]; spawnParticle({ x, y, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, life: rand(0.5, 1), kind: 'frag', pts: shardPoly(rand(6, 12)), fill: c, drag: 1.4, glass: true, rot: d, spin: rand(-3, 3) }); }
+    for (let i = 0; i < 12 * k; i++) spawnParticle({ x, y, vx: rand(-160, 160), vy: rand(-160, 160), life: rand(0.4, 1), size: rand(2, 4), color: '#ffe27a', kind: 'glint', drag: 2 });
+  } else if (type === 'crystalline') {   // prismatic shards that catch every colour
+    for (let i = 0; i < 6 * k; i++) { const d = dir(), sp = rand(120, 280) * Math.sqrt(k), hue = Math.random() < 0.7 ? rand(285, 335) : rand(170, 200); spawnParticle({ x, y, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, life: rand(0.5, 0.9), kind: 'frag', pts: shardPoly(rand(7, 15)), fill: `hsla(${hue},90%,75%,0.75)`, drag: 1.4, glass: true, rot: d, spin: rand(-2, 2) }); }
+    for (let i = 0; i < 10 * k; i++) spawnParticle({ x, y, vx: rand(-140, 140), vy: rand(-140, 140), life: rand(0.4, 0.9), size: rand(2, 4), color: `hsl(${rand(0, 360)},100%,80%)`, kind: 'glint', drag: 2 });
+  } else {
+    for (let i = 0; i < 3 * k; i++) { const d = dir(), sp = rand(70, 180) * Math.sqrt(k); spawnParticle({ x, y, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, life: rand(0.8, 1.4), kind: 'frag', pts: platePoly(rand(3, 7)), fill: '#5a4636', drag: 0.9, hot: true, spin: rand(-5, 5) }); }
+    for (let i = 0; i < 10 * k; i++) { const d = dir(), sp = rand(150, 360); spawnParticle({ x, y, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, life: rand(0.2, 0.5), size: rand(1.5, 3), color: i % 2 ? '#ffd27a' : '#ff8a3c', kind: 'spark', drag: 2.5 }); }
+    for (let i = 0; i < 3 * k; i++) spawnParticle({ x, y, vx: rand(-60, 60), vy: rand(-60, 60), life: rand(0.6, 1.1), size: rand(2, 3.5), color: '#ffb347', kind: 'plasma', drag: 1.5 });
+  }
+}
+function shatterFragments(a) {
+  // slice the asteroid's own outline into wedges that fly apart (ice into more, thinner pieces)
+  const s = astScale(a), n = a.pts.length, T = TYPES[a.type];
+  const pt = i => { const p = a.pts[i % n], ang = p.a + a.rot; return [Math.cos(ang) * p.r * s, Math.sin(ang) * p.r * s]; };
+  const glassy = a.type === 'icy' || a.type === 'crystalline' || a.type === 'treasure';
+  const step = glassy ? 1 : 2;
+  for (let i = 0; i < n; i += step) {
+    const poly = [[rand(-0.15, 0.15) * s, rand(-0.15, 0.15) * s]];
+    for (let j = 0; j <= step; j++) poly.push(pt(i + j));
+    const cx = poly.reduce((v, q) => v + q[0], 0) / poly.length, cy = poly.reduce((v, q) => v + q[1], 0) / poly.length;
+    const d = Math.atan2(cy, cx);
+    const sp = glassy ? rand(230, 380) : a.type === 'metallic' ? rand(110, 220) : rand(70, 160);
+    spawnParticle({
+      x: AST.x + cx, y: AST.y + cy, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp,
+      life: glassy ? rand(0.6, 0.9) : rand(1, 1.6), kind: 'frag', rot: 0, spin: rand(-2.5, 2.5),
+      pts: poly.map(([x, y]) => [x - cx, y - cy]), drag: 0.7,
+      fill: a.type === 'treasure' ? 'rgba(255,215,94,0.8)' : a.type === 'icy' ? 'rgba(150,205,235,0.7)' : a.type === 'crystalline' ? `hsla(${rand(285, 335)},80%,65%,0.7)` : a.type === 'metallic' ? '#5a4636' : T.fill, edge: T.edge,
+      glass: glassy, hot: a.type === 'metallic', crumble: a.type === 'rocky',
+    });
+  }
+}
+const treasureRes = () => { const ks = ['iron', 'ice', 'copper'].concat(hullTier() >= 1 ? ['crystal'] : []); return ks[Math.floor(Math.random() * ks.length)]; };
+const resOf = a => (a.type === 'treasure' ? treasureRes() : TYPES[a.type].res);
+function breakChunk(a) {
+  const target = Math.floor(a.yield * a.chunk / TUNING.chunksPerAsteroid);
+  const give = target - a.given;
+  a.given = target;
+  const ang = Math.PI / 2 + rand(-1.3, 1.3);       // chunks come off the side facing the ship (below), mostly
+  const s = astScale(a);
+  const ex = AST.x + Math.cos(ang) * s * 0.9, ey = AST.y + Math.sin(ang) * s * 0.9;
+  if (give > 0) addRes(resOf(a), give, ex, ey);
+  materialBurst(a.type, ex, ey, ang, 1);
+  // add a crack running inward from the edge
+  const ca = rand(0, 6.283);
+  const crack = [{ x: Math.cos(ca) * 0.95, y: Math.sin(ca) * 0.95 }];
+  for (let k = 1; k <= 4; k++) {
+    const d = 0.95 - k * 0.18;
+    crack.push({ x: Math.cos(ca + rand(-0.35, 0.35)) * d, y: Math.sin(ca + rand(-0.35, 0.35)) * d });
+  }
+  a.cracks.push(crack);
+  a.flash = 0.6; a.wobble = 1;
+  addShake(TUNING.juice.shakeChunk);
+  sfx.chunk(a.type);
+}
+function shatter(a) {
+  const rest = a.yield - a.given;
+  a.given = a.yield;
+  const res = a.type === 'treasure' ? 'iron' : TYPES[a.type].res;
+  if (a.type === 'treasure') {   // jackpot: a share of every resource
+    const ks = ['iron', 'ice', 'copper'].concat(hullTier() >= 1 ? ['crystal'] : []);
+    for (const k of ks) addRes(k, Math.round(a.yield * 0.6 / (k === 'crystal' ? 2 : 1)), AST.x + rand(-30, 30), AST.y + rand(-30, 30));
+  } else if (rest > 0) addRes(res, rest, AST.x, AST.y);
+  const s = astScale(a);
+  shatterFragments(a);
+  materialBurst(a.type, AST.x, AST.y, null, 2.5);
+  if (a.rich) for (let i = 0; i < 30; i++) { const ang = rand(0, 6.283), sp = rand(100, 380); spawnParticle({ x: AST.x, y: AST.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: rand(0.4, 0.9), size: rand(2, 4), color: '#ffd75e', kind: 'spark', drag: 2.5 }); }
+  if (a.type === 'treasure') popup(AST.x, AST.y - 30, 'TREASURE CRACKED!', '#ffd75e', 30, 2);
+  else popup(AST.x, AST.y - 30, `+${a.yield} ${RES[res].name}${a.rich ? '  RICH!' : ''}`, a.rich ? '#ffd75e' : RES[res].color, 26, 1.6);
+  addShake(TUNING.juice.shakeShatter);
+  G.hitstop = 0.1;
+  if (a.type === 'treasure') sfx.buy(); else sfx.shatter(a.type);
+  if (a.type === 'treasure') S.run.treasures++;
+  if (a.type === 'crystalline') S.run.crystals++;
+  if (a.rich) S.run.rich++;
+  if (perk('salvage') && a.type !== 'treasure') {   // Salvage Rig: a cut of some other known ore
+    const ks = ['iron', 'ice', 'copper', 'crystal'].filter(k => k !== res && (k !== 'copper' || S.seenMetallic) && (k !== 'crystal' || S.seenCrystal));
+    if (ks.length) addRes(ks[Math.floor(Math.random() * ks.length)], Math.ceil(a.yield * 0.15), AST.x, AST.y);
+  }
+  S.mined++;
+  save();
+  startTravel();
+}
+function treasureEscape(a) {
+  popup(AST.x, AST.y - 30, 'TREASURE ESCAPED', '#ff9a8c', 26, 1.8);
+  G.escapeFx = { a, t: 0 };
+  sfx.deny();
+  save();
+  startTravel();
+}
+function startTravel() {
+  G.phase = 'travel';
+  G.travelT = 0;
+  G.ast = null;
+  G.weak = [];
+  G.next = G.queue.shift();
+  fillQueue();
+}
+function arrive() {
+  G.ast = G.next;
+  G.next = null;
+  G.phase = 'mining';
+  onArrive(G.ast, false);
+}
+
+// =====================================================================
+// 8. Resources, upgrades, actions
+// =====================================================================
+function addRes(res, n, wx, wy) {
+  S.res[res] += n;
+  (G.oreLog = G.oreLog || []).push([S.run.time, n]);
+  S.run.value += n * ORE_VALUE[res];
+  const { x, y } = toScreen(wx, wy);
+  const k = Math.min(n, 6);
+  let left = n;
+  for (let i = 0; i < k; i++) {
+    const amt = i === k - 1 ? left : Math.floor(n / k);
+    left -= amt;
+    const tx = RES_POS[res].x, ty = RES_POS[res].y;
+    G.flyers.push({ x0: x + rand(-14, 14), y0: y + rand(-14, 14), x1: tx, y1: ty, cx: (x + tx) / 2 + rand(-60, 60), cy: Math.min(y, ty) - rand(60, 160), t: -i * 0.05, dur: TUNING.juice.flyerDur, res, amt });
+  }
+}
+function buy(item) {
+  if (item.locked || !canAfford(item.cost)) { sfx.deny(); return; }
+  for (const k in item.cost) { S.res[k] -= item.cost[k]; G.disp[k] -= item.cost[k]; }
+  S.up[item.u.id] = item.l + 1;
+  if (item.u.apply) item.u.apply();
+  if (item.u.hull) S.run.hullAt[hullTier()] = S.run.time;
+  if (item.u.hull && canJump() && !S.run.locked) S.run.locked = chartersCalc();
+  if (item.u.id === 'dronebay') S.run.droneBought = true;
+  if (item.u.hull) {   // a new ship: richer fields from the next asteroid on
+    G.queue = [];
+    if (!S.seenCrystal) G.forceCrystal = true;   // the Excavator's first discovery
+    resetMiningFx();
+    popup(SHIP.x, SHIP.y - 240, `NEW SHIP: ${HULLS[hullTier()].name.toUpperCase()}`, '#ffd75e', 30, 2.4);
+    addShake(6);
+    for (let i = 0; i < 60; i++) {
+      const ang = rand(0, 6.283);
+      spawnParticle({ x: SHIP.x, y: SHIP.y, vx: Math.cos(ang) * rand(100, 380), vy: Math.sin(ang) * rand(100, 380), life: rand(0.5, 1.1), size: rand(2, 5), color: i % 2 ? '#ffd75e' : '#ffffff', kind: 'spark', drag: 2.5 });
+    }
+  }
+  fillQueue();
+  G.shipGlow = 1;
+  popup(SHIP.x, SHIP.y - 200, item.name, '#5be38a', 20, 1.4);
+  for (let i = 0; i < 24; i++) {
+    const ang = rand(0, 6.283);
+    spawnParticle({ x: SHIP.x, y: SHIP.y, vx: Math.cos(ang) * rand(60, 200), vy: Math.sin(ang) * rand(60, 200), life: rand(0.4, 0.8), size: rand(2, 4), color: '#5be38a', kind: 'spark', drag: 3 });
+  }
+  sfx.buy();
+  save();
+}
+function setTool(id) {
+  G.picker = null;
+  if (!S.tools.includes(id) || S.tool === id) return;
+  S.tool = id;
+  G.toolSwap = 0.25;
+  resetMiningFx();
+  sfx.swap();
+  save();
+}
+function setScanner(id) {
+  G.picker = null;
+  if (!S.scanners.includes(id) || S.scanner === id) return;
+  S.scanner = id;
+  sfx.swap();
+  popup(SHIP.x, SHIP.y - 200, `${SCANNERS[id].name} scanner: steers asteroids after the preview`, SCANNERS[id].color, 14, 2.2);
+  save();
+}
+// Overdrive: when the charge is full, a blast tears a big chunk off the rock and shakes loose extra ore.
+function vent() {
+  if (G.scene !== 'play' || G.paused) return;
+  const a = G.ast;
+  if (G.heat < TUNING.heat.max || !a || G.phase !== 'mining') { sfx.deny(); return; }
+  G.heat = 0; G.stall = 0;
+  S.hints.vented = true;
+  const res = resOf(a), bonus = Math.max(1, Math.round(a.yield * TUNING.heat.blastOre));
+  addRes(res, bonus, AST.x, AST.y);
+  popup(AST.x, AST.y - astScale(a) - 30, `OVERDRIVE!  +${bonus}`, '#7fe0ff', 26, 1.4);
+  G.blast = { t: 0 };
+  a.flash = 1; a.wobble = 1.2;
+  addShake(12); G.hitstop = 0.12;
+  for (let i = 0; i < 50; i++) { const ang = rand(0, 6.283), sp = rand(200, 520); spawnParticle({ x: AST.x + Math.cos(ang) * astScale(a) * 0.6, y: AST.y + Math.sin(ang) * astScale(a) * 0.6, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: rand(0.3, 0.7), size: rand(2, 5), color: i % 3 ? '#bff2ff' : '#ffffff', kind: 'spark', drag: 2.5 }); }
+  sfx.blast();
+  damage(a.maxHp * blastFrac());
+}
+function hitWeak(w) {
+  const a = G.ast;
+  if (G.tut && G.tut.step === 1) setTimeout(tutNext, 450);   // let the hit land before moving on
+  G.weak.splice(G.weak.indexOf(w), 1);
+  G.combo = G.comboT > 0 ? G.combo + 1 : 1;
+  G.comboT = 4;
+  const bonus = Math.ceil(a.yield * TUNING.weak.bonusYield * (1 + 0.3 * perk('precision')));
+  S.run.weak++; S.run.bestCombo = Math.max(S.run.bestCombo, G.combo);
+  const wx = AST.x + w.ox, wy = AST.y + w.oy;
+  addRes(resOf(a), bonus, wx, wy);
+  for (let i = 0; i < 26; i++) {
+    const ang = rand(0, 6.283), sp = rand(120, 380);
+    spawnParticle({ x: wx, y: wy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: rand(0.25, 0.55), size: rand(2, 4), color: i % 3 ? '#fff4c2' : '#ffd75e', kind: 'spark', drag: 3 });
+  }
+  materialBurst(a.type, wx, wy, null, 0.6);
+  popup(wx, wy - 18, G.combo > 1 ? `BONUS x${G.combo}` : 'BONUS!', '#ffe27a', 20, 0.9);
+  a.flash = 1;
+  G.hitstop = TUNING.juice.hitStop;
+  addShake(TUNING.juice.shakeWeak);
+  S.hints.weakClicked = true;
+  sfx.weak(G.combo);
+  damage(a.maxHp * (TUNING.weak.bonusDmg + TUNING.weak.bonusDmgPerSensor * lvl('sensor')) * (1 + 0.3 * perk('precision')));
+}
+function tapAsteroid(x, y) {
+  const a = G.ast;
+  for (let i = 0; i < 5; i++) spawnParticle({ x, y, vx: rand(-80, 80), vy: rand(-80, 80), life: rand(0.15, 0.35), size: rand(1.5, 3), color: TYPES[a.type].edge, kind: 'dot', drag: 3 });
+  a.wobble = Math.max(a.wobble, 0.4);
+  sfx.tap();
+  damage(a.maxHp * TUNING.tapDmgFrac);
+}
+function resetGame() {
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* ignore */ }
+  const settings = S.settings;
+  S = newSave();
+  S.settings = settings;
+  initRuntime();
+  G.scene = 'play';
+  save();
+  startTutorial();
+}
+
+// =====================================================================
+// 9. Effects
+// =====================================================================
+function spawnParticle(p) {
+  if (G.particles.length >= TUNING.juice.maxParticles) G.particles.shift();
+  p.max = p.life; p.rot = p.rot ?? rand(0, 6.283); p.vr = p.spin ?? rand(-6, 6);
+  G.particles.push(p);
+}
+function popup(x, y, text, color, size = 18, life = 1) {
+  const p = toScreen(x, y);
+  G.popups.push({ x: p.x, y: p.y, text, color, size, life, max: life });
+}
+function addShake(px) {
+  if (S.settings.shake) G.shake = Math.max(G.shake, px);
+}
+
+// =====================================================================
+// 10. Update
+// =====================================================================
+function update(dt) {
+  G.time += dt;
+  updateStars(dt);
+  if (G.resetArm > 0) G.resetArm -= dt;   // ticks while paused too: the reset button lives on the pause screen
+  if (G.scene !== 'play' || G.paused || G.perks || G.jumpConfirm) return;
+  G.avail = availableUpgrades();
+  if (!tutLive()) return;   // tutorial is explaining a panel: hold the action
+  checkLessons(dt);
+  S.run.time += dt;
+  if (perk('autovent') && G.heat >= TUNING.heat.max && G.phase === 'mining' && G.ast && G.ast.hp > G.ast.maxHp * 0.35) vent();   // Auto-Overdrive: only on rocks worth it
+  if ((G.ctT = (G.ctT || 0) + dt) > 0.5) { G.ctT = 0; checkContracts(); }   // tutorial is explaining a panel: hold the action
+  if (G.ventCd > 0) G.ventCd = Math.max(0, G.ventCd - dt);
+  if (G.comboT > 0) G.comboT -= dt;
+  updateDrones(dt);
+  G.zoom += (zoomTarget() - G.zoom) * Math.min(1, dt * 1.5);
+  if (G.hitstop > 0) G.hitstop -= dt;
+  else if (G.phase === 'mining') updateMining(dt);
+  else updateTravel(dt);
+  updateFx(dt);
+  G.hint = computeHint();
+}
+function updateStars(dt) {
+  const target = G.scene === 'play' && G.phase === 'travel' && !G.paused ? 900 : 25;
+  G.starSpeed += (target - G.starSpeed) * Math.min(1, dt * 3);
+  if (G.paused) return;
+  for (const s of G.stars) {
+    s.y += G.starSpeed * s.z * dt;   // the ship flies up, so stars stream down
+    if (s.y > TUNING.H) { s.y -= TUNING.H - 52; s.x = Math.random() * TUNING.W; }
+  }
+}
+
+function updateMining(dt) {
+  const a = G.ast;
+  a.rot += a.spin * dt;
+  a.flash = Math.max(0, a.flash - dt * 4);
+  a.wobble = Math.max(0, a.wobble - dt * 5);
+  const H = TUNING.heat;
+  {
+    const was = G.heat;
+    G.heat = Math.min(H.max, G.heat + heatGain() * dt);
+    if (was < H.max && G.heat >= H.max) { popup(SHIP.x, SHIP.y - 200, 'OVERDRIVE READY', '#7fe0ff', 18, 1.2); SFX.tone(880, 0.12, 'sine', 0.05); SFX.tone(1320, 0.16, 'sine', 0.04, null, 0.08); }
+    damage(effDps(a) * dt);
+    if (G.ast) updateMiningFx(dt);
+    if (G.ast) updateAutofit(dt);
+    if (G.ast) { droneZaps(dt); droneHarvest(dt); }
+    G.beamTick -= dt;
+    if (G.beamTick <= 0) { G.beamTick = 0.22; sfx.beam(); }
+  }
+  if (!G.ast) return;   // shattered this frame
+  if (a.type === 'treasure') {
+    a.timeLeft -= dt;
+    if (a.timeLeft <= 0) { treasureEscape(a); return; }
+  }
+  // weak spots
+  G.weakTimer -= dt;
+  if (G.weakTimer <= 0) {
+    const iv = (a.type === 'treasure' ? rand(...TUNING.treasure.weakEvery) : rand(TUNING.weak.intervalMin, TUNING.weak.intervalMax)) * (1 - TUNING.weak.sensorIntervalMult * lvl('sensor'));
+    G.weakTimer = iv;
+    const s = astScale(a), ang = rand(0, 6.283), d = rand(0.2, 0.62) * s;
+    G.weak.push({ ox: Math.cos(ang) * d, oy: Math.sin(ang) * d, t: 0, life: TUNING.weak.life, seed: Math.random() * 10 });
+  }
+  for (const w of G.weak) w.t += dt;
+  G.weak = G.weak.filter(w => w.t < w.life);
+}
+function updateAutofit(dt) {
+  const l = lvl('autofit');
+  if (!l) return;
+  const best = bestOwnedTool(G.ast.type);
+  if (toolMult(best, G.ast.type) <= toolMult(S.tool, G.ast.type)) return;
+  G.autoT += dt;
+  if (G.autoT >= TUNING.autofitDelay[l - 1]) {
+    setTool(best);
+    popup(SHIP.x, SHIP.y - 200, `AUTO-FIT: ${TUNING.tools[best].name}`, TUNING.tools[best].color, 18, 1.2);
+  }
+}
+// ---- Mining drones (Leviathan): orbit the rock while mining, fly beside the ship while travelling
+function updateDrones(dt) {
+  const n = droneCount();
+  while (G.drones.length < n) G.drones.push({ x: SHIP.x, y: SHIP.y, ang: G.drones.length * 1.571, zap: 0 });
+  if (G.drones.length > n) G.drones.length = n;
+  G.drones.forEach((d, i) => {
+    let tx, ty;
+    if (G.phase === 'mining' && G.ast) {
+      d.ang += dt * 0.9;
+      const s = astScale(G.ast);
+      tx = AST.x + Math.cos(d.ang) * (s + 46); ty = AST.y + Math.sin(d.ang) * (s * 0.8 + 34);
+    } else {
+      tx = SHIP.x + [-120, 120, -40, 40, 0][i]; ty = SHIP.y - [110, 110, 170, 170, 220][i] + Math.sin(G.time * 2 + i) * 6;
+    }
+    d.x += (tx - d.x) * Math.min(1, dt * 3); d.y += (ty - d.y) * Math.min(1, dt * 3);
+    d.zap = Math.max(0, d.zap - dt);
+  });
+}
+const DRONE_TUNE = [1, 0.8, 0.65];   // harvest interval multiplier by Drone Upgrade level
+// Every few seconds each drone cuts out a share of ore you can see: beam flash, sparks, a "+N" popup at the drone.
+function droneHarvest(dt) {
+  if (!G.ast || G.phase !== 'mining') return;
+  for (const d of G.drones) {
+    d.hT = (d.hT == null ? rand(1, 3) : d.hT) - dt;
+    if (d.hT > 0) continue;
+    d.hT = rand(2.6, 3.4) * DRONE_TUNE[lvl('dronetune')];
+    const res = resOf(G.ast), amt = Math.max(1, Math.round(G.ast.yield * 0.03));
+    const ang = Math.atan2(AST.y - d.y, AST.x - d.x), s = astScale(G.ast);
+    d.zap = 0.25; d.zapX = AST.x - Math.cos(ang) * s * 0.8; d.zapY = AST.y - Math.sin(ang) * s * 0.8;
+    for (let i = 0; i < 8; i++) spawnParticle({ x: d.zapX, y: d.zapY, vx: rand(-90, 90), vy: rand(-90, 90), life: rand(0.2, 0.4), size: rand(1.5, 3), color: '#d8ff9a', kind: 'spark', drag: 3 });
+    addRes(res, amt, d.zapX, d.zapY);
+    popup(d.x, d.y - 18, `+${amt}`, RES[res].color, 15, 0.8);
+  }
+}
+function droneZaps(dt) {
+  if (!G.drones.length || !G.weak.length) return;
+  G.droneZapT -= dt;
+  if (G.droneZapT > 0) return;
+  G.droneZapT = rand(2.5, 4) * [1, 0.7, 0.45][lvl('dronetune')];
+  const d = G.drones[Math.floor(Math.random() * G.drones.length)], w = G.weak[0];
+  d.zap = 0.25; d.zapX = AST.x + w.ox; d.zapY = AST.y + w.oy;
+  hitWeak(w);
+}
+function drawDrones() {
+  for (const d of G.drones) {
+    const mining = G.phase === 'mining' && G.ast;
+    if (mining) {   // a thin mining beam into the rock, and a bright zap when it pops a weak spot
+      const ang = Math.atan2(AST.y - d.y, AST.x - d.x), s = astScale(G.ast);
+      const ex = AST.x - Math.cos(ang) * s * 0.75, ey = AST.y - Math.sin(ang) * s * 0.75;
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = `rgba(157,255,122,${0.35 + 0.25 * Math.sin(G.time * 12)})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(ex, ey); ctx.stroke();
+      if (d.zap > 0) { ctx.strokeStyle = `rgba(255,240,170,${d.zap * 4})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(d.zapX, d.zapY); ctx.stroke(); }
+      ctx.restore();
+    }
+    ctx.save(); ctx.translate(d.x, d.y); ctx.scale(1.4, 1.4);
+    ctx.rotate(mining ? Math.atan2(AST.y - d.y, AST.x - d.x) + Math.PI / 2 : 0);
+    ctx.fillStyle = '#c99a3a'; ctx.strokeStyle = '#15181f'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(9, 7); ctx.lineTo(0, 3); ctx.lineTo(-9, 7); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffd75e'; ctx.beginPath(); ctx.arc(0, -2, 2.5, 0, 6.283); ctx.fill();
+    ctx.fillStyle = 'rgba(143,220,255,0.8)'; ctx.fillRect(-2, 5, 4, 4 + Math.random() * 3);
+    ctx.restore();
+  }
+}
+function updateTravel(dt) {
+  G.travelT += dt;
+  G.stall = 0;
+  const eg = geom().engines[Math.floor(Math.random() * geom().engines.length)];
+  const side = eg[4] === 'L';
+  if (Math.random() < dt * 40) spawnParticle({ x: SHIP.x + (eg[0] - (side ? 2 : 0)) * SHIP.k + rand(-3, 3), y: SHIP.y + (eg[1] + (side ? 0 : 2)) * SHIP.k, vx: side ? rand(-260, -160) : rand(-20, 20), vy: side ? rand(-20, 20) : rand(160, 260), life: rand(0.2, 0.4), size: rand(2, 4), color: '#7fd0ff', kind: 'dot', drag: 1 });
+  if (G.travelT >= travelTime()) arrive();
+}
+function updateFx(dt) {
+  for (const p of G.particles) {
+    p.life -= dt;
+    const drag = p.drag || 0;
+    p.vx -= p.vx * drag * dt; p.vy -= p.vy * drag * dt;
+    p.vy += (p.grav || 0) * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.rot += p.vr * dt;
+  }
+  const crumbles = [];
+  for (const p of G.particles) {
+    if (p.crumble && !p.crumbled && p.life < p.max * 0.45 && p.pts) {   // big rock pieces crumble again as they drift
+      p.crumbled = true;
+      crumbles.push(p);
+      p.life = Math.min(p.life, 0.15);
+    }
+  }
+  for (const p of crumbles) {
+    const r = Math.max(...p.pts.map(([x, y]) => Math.hypot(x, y)));
+    if (r < 6) continue;
+    for (let i = 0; i < 3; i++) spawnParticle({ x: p.x, y: p.y, vx: p.vx + rand(-50, 50), vy: p.vy + rand(-50, 50), life: rand(0.5, 0.9), kind: 'frag', pts: rockPoly(r * rand(0.25, 0.4)), fill: p.fill, edge: p.edge, drag: 1, spin: rand(-4, 4) });
+    for (let i = 0; i < 2; i++) spawnParticle({ x: p.x, y: p.y, vx: p.vx * 0.3 + rand(-25, 25), vy: p.vy * 0.3 + rand(-25, 25), life: rand(0.6, 1), size: rand(4, 8), color: 'rgba(150,128,105,0.45)', kind: 'steam', drag: 1.2 });
+  }
+  G.particles = G.particles.filter(p => p.life > 0);
+  for (const f of G.flyers) {
+    f.t += dt;
+    if (f.t >= f.dur && !f.done) {
+      f.done = true;
+      G.disp[f.res] += f.amt;
+      G.pop[f.res] = 1;
+      G.collectChain++; G.collectT = 0.5;
+      sfx.collect(G.collectChain);
+    }
+  }
+  G.flyers = G.flyers.filter(f => !f.done);
+  if (G.collectT > 0) { G.collectT -= dt; if (G.collectT <= 0) G.collectChain = 0; }
+  for (const k in G.pop) G.pop[k] = Math.max(0, G.pop[k] - dt * 4);
+  for (const p of G.popups) { p.life -= dt; p.y -= 30 * dt; }
+  G.popups = G.popups.filter(p => p.life > 0);
+  G.shake = Math.max(0, G.shake - G.shake * dt * 10 - dt * 2);
+  G.shipGlow = Math.max(0, G.shipGlow - dt * 1.5);
+  if (G.escapeFx) { G.escapeFx.t += dt; if (G.escapeFx.t > 1.2) G.escapeFx = null; }
+  G.toolSwap = Math.max(0, G.toolSwap - dt);
+}
+function computeHint() {
+  const keyOf = t => TOOL_ORDER.indexOf(t) + 1;
+  if (G.phase === 'mining' && G.ast) {
+    if (G.ast.type === 'treasure') return `Treasure! Crack it in ${Math.max(0, G.ast.timeLeft).toFixed(0)}s for a jackpot. Click the weak spots!`;
+    if (!S.hints.weakClicked && G.weak.length) return 'Click the glowing cracks for bonus ore!';
+    if (G.heat >= TUNING.heat.max && !S.hints.vented) return 'Overdrive is charged! Press Space (or the button) to blast the rock.';
+    const type = G.ast.type, cur = toolMult(S.tool, type);
+    const best = bestOwnedTool(type);
+    if (toolMult(best, type) > cur && lvl('autofit')) return `Auto-Fitter: fitting the ${TUNING.tools[best].name} in ${Math.max(0, TUNING.autofitDelay[lvl('autofit') - 1] - G.autoT).toFixed(1)}s...`;
+    if (toolMult(best, type) > cur) return `Wrong tool! Click your ship's tool (or press ${keyOf(best)}) for the ${TUNING.tools[best].name}.`;
+    if (cur < 1 && type === 'icy' && !S.tools.includes('lance')) return 'The drill is slow on ice. Save up for a Thermal Lance.';
+    if (cur < 1.5 && type === 'metallic' && !S.tools.includes('laser')) return 'Metallic rock is tough. A Laser Cutter would cut it faster.';
+  }
+  if (G.phase === 'travel' && G.next) {
+    const best = bestOwnedTool(G.next.type);
+    if (best !== S.tool && toolMult(best, G.next.type) > toolMult(S.tool, G.next.type)) return `Next: ${TYPES[G.next.type].name.toLowerCase()} rock. Fit the ${TUNING.tools[best].name} while you travel.`;
+  }
+  if (G.avail.some(it => !it.locked && canAfford(it.cost))) return 'Upgrade ready! Buy it in the panel on the right.';
+  if (S.mined === 0) return 'Your drill mines automatically. Watch for weak spots.';
+  return '';
+}
+
+// =====================================================================
+// 11. Rendering
+// =====================================================================
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let view = { scale: 1, ox: 0, oy: 0, dpr: 1 };
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = window.innerWidth, h = window.innerHeight;
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  const s = Math.min(w / TUNING.W, h / TUNING.H);
+  view = { scale: s, ox: (w - TUNING.W * s) / 2, oy: (h - TUNING.H * s) / 2, dpr };
+}
+window.addEventListener('resize', resize);
+resize();
+
+const font = (size, weight = 400) => { ctx.font = `${weight} ${size}px ${FONT}`; };
+function text(str, x, y, { size = 14, weight = 400, color = '#e8ecf6', align = 'left', base = 'alphabetic' } = {}) {
+  font(size, weight); ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = base; ctx.fillText(str, x, y);
+}
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+}
+function button(x, y, w, h, o) {
+  const hover = !o.disabled && pointIn(G.mouse, x, y, w, h);
+  if (o.on && !o.disabled) G.buttons.push({ x, y, w, h, on: o.on });
+  rr(x, y, w, h, 8);
+  ctx.fillStyle = o.active ? 'rgba(91,227,138,0.16)' : hover ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.05)';
+  ctx.fill();
+  ctx.lineWidth = o.active ? 2 : 1;
+  ctx.strokeStyle = o.active ? '#5be38a' : o.border || 'rgba(255,255,255,0.2)';
+  ctx.stroke();
+  const c = o.disabled ? 'rgba(232,236,246,0.55)' : '#e8ecf6';
+  if (o.sub) {
+    text(o.label, x + w / 2, y + h / 2 - 4, { size: 14, weight: 600, color: c, align: 'center' });
+    text(o.sub, x + w / 2, y + h / 2 + 14, { size: 12, color: o.subColor || 'rgba(232,236,246,0.6)', align: 'center' });
+  } else {
+    text(o.label, x + w / 2, y + h / 2 + 5, { size: o.size || 14, weight: 600, color: c, align: 'center' });
+  }
+}
+
+function render() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const { scale: s, ox, oy, dpr } = view;
+  ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * ox, dpr * oy);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, TUNING.W, TUNING.H); ctx.clip();
+  G.buttons = [];
+  if (G.scene === 'title') renderTitle();
+  else renderPlay();
+  if (G.debug) text(`fps ${G.fps.toFixed(0)} · particles ${G.particles.length} · spawned ${G.spawned}`, 10, TUNING.H - 8, { size: 11, color: '#7f8' });
+  ctx.restore();
+}
+function renderBackground() {
+  ctx.fillStyle = '#070912'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  const g = ctx.createRadialGradient(AST.x, AST.y, 40, AST.x, AST.y, 640);
+  g.addColorStop(0, 'rgba(60,50,110,0.28)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  const streak = Math.max(0, G.starSpeed - 60) * 0.035;
+  for (const st of G.stars) {
+    ctx.globalAlpha = 0.3 + st.z * 0.7;
+    if (streak > 1) {
+      ctx.strokeStyle = '#cfe3ff'; ctx.lineWidth = st.z * 2;
+      ctx.beginPath(); ctx.moveTo(st.x, st.y); ctx.lineTo(st.x, st.y - streak * st.z); ctx.stroke();
+    } else {
+      ctx.fillStyle = '#dfe8ff'; ctx.fillRect(st.x, st.y, st.z * 2, st.z * 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function renderTitle() {
+  renderBackground();
+  const cx = TUNING.W / 2;
+  ctx.fillStyle = 'rgba(7,9,18,0.6)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  text('ASTEROID MINER', cx, 330, { size: 64, weight: 800, align: 'center', color: '#f2f5ff' });
+  text('prototype · working title', cx, 366, { size: 16, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  text('Mine random asteroids, match your tools to the rock, and rebuild your ship.', cx, 420, { size: 18, align: 'center', color: '#c9d2ea' });
+  const pulse = 0.6 + 0.4 * Math.sin(G.time * 4);
+  text(hadSave ? `Click to continue  ·  ${S.mined} asteroids mined` : 'Click to start', cx, 520, { size: 26, weight: 700, align: 'center', color: `rgba(91,227,138,${pulse})` });
+  text('Click weak spots  ·  click ship parts or press 1-4 to swap tools  ·  Space fires Overdrive  ·  P pause  ·  M mute', cx, 590, { size: 16, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  if (window.innerHeight > window.innerWidth || window.innerWidth < 760) {   // phones: the layout is built for a wide screen
+    const k = Math.min(2.4, Math.max(1, 0.55 / view.scale));   // the canvas is scaled down on phones, so scale the notice back up
+    rr(cx - 560, 630, 1120, 60 + 72 * k, 16); ctx.fillStyle = 'rgba(14,17,34,0.95)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,215,94,0.7)'; ctx.lineWidth = 2; ctx.stroke();
+    text(window.innerHeight > window.innerWidth ? 'Turn your phone sideways' : 'Best on a bigger screen', cx, 630 + 30 + 24 * k, { size: Math.round(20 * k), weight: 800, align: 'center', color: '#ffe9a8' });
+    text('Tap to play · drag the upgrade list to scroll', cx, 630 + 40 + 56 * k, { size: Math.round(14 * k), align: 'center', color: 'rgba(232,236,246,0.85)' });
+  }
+}
+
+function renderPlay() {
+  let sx = 0, sy = 0;
+  if (G.shake > 0.1) { sx = rand(-G.shake, G.shake); sy = rand(-G.shake, G.shake); }
+  ctx.save();
+  ctx.translate(sx, sy);
+  renderBackground();
+  ctx.translate(CAM.cx, CAM.cy); ctx.scale(G.zoom, G.zoom); ctx.translate(-CAM.cx, -CAM.cy);
+  if (G.phase === 'mining' && G.ast) {
+    drawAsteroid(G.ast, AST.x, AST.y);
+    drawMiningFx();
+    drawWeakSpots();
+  } else if (G.next) {
+    if (G.escapeFx) { ctx.globalAlpha = Math.max(0, 1 - G.escapeFx.t / 1.2); drawAsteroid(G.escapeFx.a, AST.x + G.escapeFx.t * 260, AST.y - G.escapeFx.t * G.escapeFx.t * 500); ctx.globalAlpha = 1; }
+    const tt = travelTime(), p = clamp((G.travelT - tt * 0.55) / (tt * 0.45), 0, 1);
+    if (p > 0) drawAsteroid(G.next, AST.x, -160 + (AST.y + 160) * easeOut(p));
+  }
+  drawDrones();
+  drawShip();
+  drawParticles();
+  if (G.blast) { const k = G.blast.t / 0.45; if (k >= 1) G.blast = null; else { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = `rgba(127,224,255,${1 - k})`; ctx.lineWidth = 10 * (1 - k) + 2; ctx.beginPath(); ctx.arc(AST.x, AST.y, 40 + k * 260, 0, 6.283); ctx.stroke(); ctx.restore(); G.blast.t += 1 / 60; } }
+  ctx.restore();
+  if (G.phase === 'mining' && G.ast) drawAsteroidLabels();
+  else if (G.next) {
+    const tt = travelTime();
+    text('TRAVELLING', AST.x, 448, { size: 14, weight: 700, align: 'center', color: 'rgba(232,236,246,0.55)' });
+    text(G.next.type === 'treasure' ? 'Arriving: TREASURE ASTEROID' : `Arriving: ${TYPES[G.next.type].name}, ${TUNING.sizes[G.next.size].label}${G.next.rich ? ' · RICH VEIN' : ''}`, AST.x, 474, { size: 18, weight: 600, align: 'center' });
+    text(`${Math.max(0, tt - G.travelT).toFixed(1)}s`, AST.x, 498, { size: 14, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  }
+  drawFlyers();
+  drawPopups();
+  drawTopBar();
+  drawLeftColumn();
+  drawGoal();
+  drawHeatColumn();
+  drawShipUI();
+  drawHint();
+  drawPanel();
+  drawPicker();
+  drawTutorial();
+  if (G.jumpConfirm) drawJumpConfirm();
+  if (G.perks) drawPerks();
+  if (G.paused) drawPause();
+}
+
+// Pause screen: resume is the primary action; settings below it; the destructive reset sits apart at the bottom.
+function drawPause() {
+  G.buttons = [];   // only the pause screen is clickable while paused
+  ctx.fillStyle = 'rgba(5,6,12,0.82)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  const cx = TUNING.W / 2, w = 280, x = cx - w / 2;
+  text('Paused', cx, 250, { size: 40, weight: 800, align: 'center' });
+  button(x, 290, w, 48, { label: 'Resume  [P]', size: 16, active: true, on: () => { G.paused = false; } });
+  text('SETTINGS', x, 384, { size: 11, weight: 700, color: 'rgba(232,236,246,0.6)' });
+  button(x, 396, w, 40, { label: `Sound: ${S.settings.sound ? 'On' : 'Off'}   [M]`, on: () => { S.settings.sound = !S.settings.sound; save(); } });
+  button(x, 444, w, 40, { label: `Screen shake: ${S.settings.shake ? 'On' : 'Off'}`, on: () => { S.settings.shake = !S.settings.shake; save(); } });
+  button(x, 492, w, 40, { label: 'Replay tutorial', on: () => { startTutorial(true); } });
+  text('Controls: click weak spots · 1-4 swap tools · Space fires Overdrive', cx, 560, { size: 12, align: 'center', color: 'rgba(232,236,246,0.6)' });
+  button(x, 600, w, 40, {
+    label: G.resetArm > 0 ? 'Click again to erase everything' : 'Reset save…', border: '#ff7a6a',
+    on: () => { if (G.resetArm > 0) { resetGame(); G.paused = false; } else G.resetArm = 3; },
+  });
+  text('Deletes all progress. Cannot be undone.', cx, 660, { size: 12, align: 'center', color: 'rgba(255,154,140,0.8)' });
+}
+
+function asteroidPath(a, s) {
+  ctx.beginPath();
+  a.pts.forEach((p, i) => {
+    const px = Math.cos(p.a) * p.r * s, py = Math.sin(p.a) * p.r * s;
+    if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+  });
+  ctx.closePath();
+}
+function drawAsteroid(a, x, y) {
+  const T = TYPES[a.type];
+  const s = astScale(a) * (1 + a.wobble * 0.04);
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(a.rot);
+  if (a.rich || a.type === 'treasure') { ctx.shadowColor = '#ffd75e'; ctx.shadowBlur = 26 + Math.sin(G.time * 4) * 8; }
+  asteroidPath(a, s);
+  ctx.fillStyle = T.fill; ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.save(); ctx.clip();
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  for (const c of a.craters) { ctx.beginPath(); ctx.arc(Math.cos(c.a) * c.d * s, Math.sin(c.a) * c.d * s, c.r * s, 0, 6.283); ctx.fill(); }
+  if (a.type === 'crystalline') {   // facets radiating from the core
+    ctx.strokeStyle = 'rgba(255,214,245,0.55)'; ctx.lineWidth = 1.5;
+    a.pts.forEach((pt, i) => { if (i % 2) return; ctx.beginPath(); ctx.moveTo(Math.cos(pt.a + 0.4) * s * 0.2, Math.sin(pt.a + 0.4) * s * 0.2); ctx.lineTo(Math.cos(pt.a) * pt.r * s, Math.sin(pt.a) * pt.r * s); ctx.stroke(); });
+    ctx.fillStyle = `rgba(255,170,240,${0.12 + 0.08 * Math.sin(G.time * 3)})`; ctx.fillRect(-s * 1.3, -s * 1.3, s * 2.6, s * 2.6);
+  }
+  ctx.strokeStyle = T.detail; ctx.lineWidth = a.type === 'metallic' ? 4 : 2; ctx.globalAlpha = 0.7;
+  for (const v of a.veins) {
+    const x0 = Math.cos(v.a) * v.d * s, y0 = Math.sin(v.a) * v.d * s;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0 + Math.cos(v.a + 1.2) * v.l * s, y0 + Math.sin(v.a + 1.2) * v.l * s); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  // shading: light from the upper left
+  const g = ctx.createRadialGradient(-s * 0.4, -s * 0.4, s * 0.1, 0, 0, s * 1.2);
+  g.addColorStop(0, 'rgba(255,255,255,0.14)'); g.addColorStop(1, 'rgba(0,0,0,0.35)');
+  ctx.fillStyle = g; ctx.fillRect(-s * 1.3, -s * 1.3, s * 2.6, s * 2.6);
+  ctx.strokeStyle = 'rgba(10,8,6,0.85)'; ctx.lineWidth = 2.5;
+  for (const cr of a.cracks) {
+    ctx.beginPath();
+    cr.forEach((p, i) => { if (i) ctx.lineTo(p.x * s, p.y * s); else ctx.moveTo(p.x * s, p.y * s); });
+    ctx.stroke();
+  }
+  ctx.restore();
+  asteroidPath(a, s);
+  ctx.lineWidth = 3; ctx.strokeStyle = a.rich ? '#ffd75e' : T.edge; ctx.stroke();
+  if (a.flash > 0) { ctx.globalAlpha = a.flash * 0.6; ctx.fillStyle = '#fff'; ctx.fill(); ctx.globalAlpha = 1; }
+  if (a.rich || a.type === 'treasure') {
+    for (let i = 0; i < (a.type === 'treasure' ? 9 : 4); i++) {
+      const ang = G.time * 0.7 + i * 1.57, d = s * (0.35 + 0.25 * Math.sin(G.time * 2 + i));
+      const tw = 3 + 3 * Math.abs(Math.sin(G.time * 5 + i * 2));
+      ctx.fillStyle = '#fff3b0';
+      ctx.fillRect(Math.cos(ang) * d - tw / 2, Math.sin(ang) * d - 0.75, tw, 1.5);
+      ctx.fillRect(Math.cos(ang) * d - 0.75, Math.sin(ang) * d - tw / 2, 1.5, tw);
+    }
+  }
+  ctx.restore();
+}
+function drawAsteroidLabels() {
+  const a = G.ast, Z = G.zoom, P = toScreen(AST.x, AST.y), s = astScale(a) * Z, R = a.r * Z;
+  const top = P.y - Math.max(s, R * 0.9) - 22;
+  if (a.type === 'treasure') {   // countdown ring around the rock
+    const k = clamp(a.timeLeft / TUNING.treasure.time, 0, 1), urgent = a.timeLeft < 5;
+    ctx.strokeStyle = urgent && Math.sin(G.time * 14) > 0 ? '#ff6a4d' : '#ffd75e'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(P.x, P.y, R + 14, -Math.PI / 2, -Math.PI / 2 + k * 6.283); ctx.stroke();
+    text(`TREASURE · ${Math.max(0, a.timeLeft).toFixed(1)}s`, P.x, top - 24, { size: 18, weight: 800, align: 'center', color: urgent ? '#ff8a6a' : '#ffd75e' });
+    text('Any tool works. Click weak spots fast!', P.x, top, { size: 14, weight: 700, align: 'center', color: '#fff1a8' });
+    const bw = 180, bx = P.x - bw / 2, by = P.y + R + 26;
+    rr(bx, by, bw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
+    rr(bx, by, Math.max(4, bw * (a.hp / a.maxHp)), 8, 4); ctx.fillStyle = '#ffd75e'; ctx.fill();
+    return;
+  }
+  text(`${TYPES[a.type].name}, ${TUNING.sizes[a.size].label}${a.rich ? ' · RICH VEIN' : ''}`, P.x, top - 24, { size: 16, weight: 600, align: 'center', color: a.rich ? '#ffd75e' : '#e8ecf6' });
+  const m = toolMult(S.tool, a.type);
+  const col = m >= 1.5 ? '#5be38a' : m < 1 ? '#ff7a6a' : '#e8ecf6';
+  const tag = m >= 1.5 ? 'FAST' : m < 1 ? 'SLOW' : 'OK';
+  text(`${TUNING.tools[S.tool].name} x${m} ${tag}`, P.x, top, { size: 14, weight: 700, align: 'center', color: col });
+  const bw = 180, bx = P.x - bw / 2, by = P.y + R + 22;
+  rr(bx, by, bw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
+  rr(bx, by, Math.max(4, bw * (a.hp / a.maxHp)), 8, 4); ctx.fillStyle = TYPES[a.type].edge; ctx.fill();
+}
+function drawWeakSpots() {
+  for (const w of G.weak) {
+    const x = AST.x + w.ox, y = AST.y + w.oy;
+    const k = 1 - w.t / w.life;
+    const appear = Math.min(1, w.t * 8);
+    const pulse = 1 + 0.15 * Math.sin(G.time * 14 + w.seed);
+    ctx.save();
+    ctx.globalAlpha = appear;
+    ctx.shadowColor = '#ffd75e'; ctx.shadowBlur = 20;
+    ctx.fillStyle = 'rgba(255,215,94,0.35)';
+    ctx.beginPath(); ctx.arc(x, y, 14 * pulse, 0, 6.283); ctx.fill();
+    ctx.strokeStyle = '#fff6c8'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x - 10, y - 6); ctx.lineTo(x - 3, y + 2); ctx.lineTo(x + 2, y - 5); ctx.lineTo(x + 10, y + 6);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = `rgba(255,226,122,${0.4 + 0.5 * k})`; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, 14 + 22 * k, 0, 6.283); ctx.stroke();
+    ctx.restore();
+  }
+}
+// ---- Mining effects: each tool mines differently ----
+function newCut(i = 0, n = 1) {
+  // a laser cut runs between two points in this turret's slice of the lower asteroid (units of its radius)
+  const mid = Math.PI / 2 + (n === 1 ? 0 : 1 - (2 * i) / (n - 1)) * (n > 2 ? 0.85 : 0.55), half = n === 1 ? 0.6 : n > 4 ? 0.14 : n > 2 ? 0.22 : 0.3;
+  const pt = () => { const a = mid + rand(-half, half), r = rand(0.3, 0.72); return { x: Math.cos(a) * r, y: Math.sin(a) * r }; };
+  return { p0: pt(), p1: pt(), t: 0, dur: rand(1.1, 1.7), trail: [], pos: null };
+}
+function turretPos() {
+  const bob = Math.sin(G.time * 1.6) * 4, k = SHIP.k, g = geom();
+  return g.turrets.map(t => { const [x, y] = Array.isArray(t) ? t : [t, g.ty]; return { x: SHIP.x + k * x, y: SHIP.y + bob + k * y }; });
+}
+
+function mineTargets() {
+  const a = G.ast, s = astScale(a), n = geom().turrets.length;
+  if (S.tool === 'laser') return G.fx.cuts.map(c => c.pos || { x: AST.x, y: AST.y + s * 0.5 });
+  const spread = S.tool === 'drill' ? 0.5 : S.tool === 'sonic' ? 0.3 : 0.22;
+  return geom().turrets.map((_, i) => {
+    const d = n === 1 ? 0 : 1 - (2 * i) / (n - 1);   // the leftmost turret works the left side of the rock
+    return { x: AST.x + Math.cos(Math.PI / 2 + d * spread) * s * 0.8, y: AST.y + Math.sin(Math.PI / 2 + d * spread) * s * 0.8 };
+  });
+}
+
+function updateMiningFx(dt) {
+  const a = G.ast, s = astScale(a), T = turretPos();
+  if (S.tool === 'drill') {
+    G.fx.probe = Math.min(1, G.fx.probe + dt * 2.5);
+    if (G.fx.probe < 1) return;
+    for (const p of mineTargets()) {
+      if (Math.random() < dt * 16) spawnParticle({ x: p.x + rand(-5, 5), y: p.y + rand(-5, 5), vx: rand(-45, 45), vy: rand(10, 70), life: rand(0.5, 1), size: rand(3, 6), color: 'rgba(160,140,115,0.55)', kind: 'steam', drag: 1.5 });
+      if (Math.random() < dt * 6) spawnParticle({ x: p.x, y: p.y, vx: rand(-70, 70), vy: rand(20, 90), life: rand(0.4, 0.8), size: rand(2, 4), color: TYPES[a.type].fill, kind: 'rock', drag: 1 });
+    }
+  } else if (S.tool === 'sonic') {
+    a.wobble = Math.max(a.wobble, 0.35 + 0.25 * Math.sin(G.time * 30));
+    if (Math.random() < dt * 14) { const p = mineTargets()[0]; spawnParticle({ x: p.x + rand(-20, 20), y: p.y + rand(-14, 6), vx: rand(-60, 60), vy: rand(-40, 60), life: rand(0.3, 0.7), size: rand(2, 3.5), color: `hsl(${rand(285, 335)},100%,80%)`, kind: 'glint', drag: 2 }); }
+  } else if (S.tool === 'lance') {
+    const tg = mineTargets();
+    T.forEach((t, i) => {
+      const g = tg[i], dx = g.x - t.x, dy = g.y - t.y, d = Math.hypot(dx, dy), sp = 560;
+      let n = dt * 70;
+      while (n > 0) {
+        if (Math.random() < n) spawnParticle({ x: t.x + rand(-2, 2), y: t.y - 8, vx: dx / d * sp + rand(-35, 35), vy: dy / d * sp + rand(-35, 35), life: d / sp, size: rand(3, 6), color: ['#ffb347', '#ff6a3c', '#ffd27a'][Math.floor(Math.random() * 3)], kind: 'plasma' });
+        n -= 1;
+      }
+    });
+    if (Math.random() < dt * 10) {
+      const c = tg[Math.floor(Math.random() * tg.length)];
+      spawnParticle({ x: c.x, y: c.y, vx: rand(-40, 40), vy: rand(-10, 50), life: rand(0.6, 1.2), size: rand(5, 9), color: a.type === 'icy' ? 'rgba(220,240,255,0.55)' : 'rgba(255,170,90,0.35)', kind: 'steam', drag: 1 });
+    }
+  } else {
+    G.fx.cuts.forEach((c, ci) => {
+      c.t += dt;
+      if (c.t >= c.dur) { const n = newCut(ci, G.fx.cuts.length); c.p0 = n.p0; c.p1 = n.p1; c.t = 0; c.dur = n.dur; }
+      const k = c.t / c.dur;
+      c.pos = { x: AST.x + (c.p0.x + (c.p1.x - c.p0.x) * k) * s, y: AST.y + (c.p0.y + (c.p1.y - c.p0.y) * k) * s };
+      for (const p of c.trail) p.age += dt;
+      c.trail = c.trail.filter(p => p.age < 0.9);
+      c.trail.push({ x: c.pos.x, y: c.pos.y, age: 0 });
+      if (Math.random() < dt * 25) spawnParticle({ x: c.pos.x, y: c.pos.y, vx: rand(-120, 120), vy: rand(-60, 140), life: rand(0.15, 0.35), size: rand(1.5, 2.5), color: Math.random() < 0.5 ? '#ffffff' : '#7fe8ff', kind: 'spark', drag: 3 });
+    });
+  }
+}
+function drawMiningFx() {
+  const a = G.ast;
+  if (!a) return;
+  const T = turretPos(), stalled = G.stall > 0;
+  const m = toolMult(S.tool, a.type), strength = m >= 1.5 ? 1 : m < 1 ? 0.45 : 0.75;
+  ctx.save();
+  ctx.lineCap = 'round';
+  if (S.tool === 'drill') {
+    // drill probes on cables; ore streams back along the cables to the ship
+    const tg = mineTargets();
+    T.forEach((t, i) => {
+      const g = tg[i], p = G.fx.probe;
+      const tip = { x: t.x + (g.x - t.x) * p, y: t.y + (g.y - t.y) * p };
+      ctx.strokeStyle = '#5d6474'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(t.x, t.y - 8); ctx.lineTo(tip.x, tip.y); ctx.stroke();
+      if (!stalled && p >= 1) {
+        ctx.strokeStyle = '#d9b37a'; ctx.lineWidth = 2.5; ctx.globalAlpha = 0.5 + 0.5 * strength;
+        ctx.setLineDash([4, 10]); ctx.lineDashOffset = -G.time * 110 * strength;
+        ctx.beginPath(); ctx.moveTo(tip.x, tip.y); ctx.lineTo(t.x, t.y - 8); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
+      }
+      ctx.save();
+      ctx.translate(tip.x, tip.y);
+      ctx.rotate(Math.atan2(g.y - t.y, g.x - t.x));
+      ctx.scale(1.35, 1.35);
+      ctx.fillStyle = '#3a3f4c'; ctx.fillRect(-14, -5, 12, 10);
+      ctx.fillStyle = '#c99a3a'; ctx.fillRect(-14, -5, 3, 10);
+      ctx.beginPath(); ctx.moveTo(-2, -6); ctx.lineTo(12, 0); ctx.lineTo(-2, 6); ctx.closePath();
+      ctx.fillStyle = '#c9c2b4'; ctx.fill();
+      if (!stalled && p >= 1) {
+        ctx.strokeStyle = '#7d756a'; ctx.lineWidth = 1.5;
+        const sp = (G.time * 50) % 5;
+        for (let x = -2 + sp; x < 12; x += 5) { ctx.beginPath(); ctx.moveTo(x, -6 + x * 0.4); ctx.lineTo(x + 2, 6 - (x + 2) * 0.4); ctx.stroke(); }
+      }
+      ctx.restore();
+    });
+  } else if (S.tool === 'sonic' && !stalled) {
+    // rings of sound pulse out of each emitter and ripple into the rock
+    const tg = mineTargets();
+    ctx.globalCompositeOperation = 'lighter';
+    T.forEach((t, i) => {
+      const g = tg[i], dx = g.x - t.x, dy = g.y - t.y, d = Math.hypot(dx, dy), ang = Math.atan2(dy, dx);
+      for (let r = 0; r < 4; r++) {
+        const ph = (G.time * 1.6 + r / 4) % 1;
+        ctx.strokeStyle = `rgba(255,122,217,${(1 - ph * 0.8) * (0.55 + 0.45 * strength)})`; ctx.lineWidth = 4 - ph * 2;
+        ctx.beginPath(); ctx.arc(t.x, t.y - 8, 10 + d * ph, ang - 0.22 + ph * 0.1, ang + 0.22 - ph * 0.1); ctx.stroke();
+      }
+    });
+    const cx = tg.reduce((v, p) => v + p.x, 0) / tg.length, cy = tg.reduce((v, p) => v + p.y, 0) / tg.length - 6;
+    for (let r = 0; r < 3; r++) {
+      const ph = (G.time * 2 + r / 3) % 1;
+      ctx.strokeStyle = `rgba(255,170,240,${(1 - ph) * 0.6})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, cy, 8 + ph * 46, 0, 6.283); ctx.stroke();
+    }
+  } else if (S.tool === 'lance' && !stalled) {
+    // a plasma stream (particles) inside a soft heat cone, and a glowing hot spot on the rock
+    const tg = mineTargets();
+    ctx.globalCompositeOperation = 'lighter';
+    T.forEach((t, i) => {
+      const g = tg[i];
+      const grad = ctx.createLinearGradient(t.x, t.y, g.x, g.y);
+      grad.addColorStop(0, 'rgba(255,150,60,0.35)'); grad.addColorStop(1, 'rgba(255,90,40,0.06)');
+      ctx.strokeStyle = grad; ctx.lineWidth = 16 * (0.6 + 0.4 * strength);
+      ctx.beginPath(); ctx.moveTo(t.x, t.y - 8); ctx.lineTo(g.x, g.y); ctx.stroke();
+    });
+    const cx = tg.reduce((v, p) => v + p.x, 0) / tg.length, cy = tg.reduce((v, p) => v + p.y, 0) / tg.length - 6;
+    const r = (30 + 6 * Math.sin(G.time * 9)) * (0.7 + 0.3 * strength);
+    const hg = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
+    hg.addColorStop(0, 'rgba(255,240,200,0.9)'); hg.addColorStop(0.35, 'rgba(255,140,60,0.6)'); hg.addColorStop(1, 'rgba(255,60,20,0)');
+    ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(cx, cy, r, 0, 6.283); ctx.fill();
+  } else if (S.tool === 'laser' && !stalled) {
+    // pulsing mining beams that carve glowing cuts across the rock
+    const pulse = 0.55 + 0.45 * Math.abs(Math.sin(G.time * 5));
+    ctx.globalCompositeOperation = 'lighter';
+    G.fx.cuts.forEach((c, i) => {
+      const t = T[i];
+      if (!c.pos || !t) return;
+      for (let j = 1; j < c.trail.length; j++) {
+        const p0 = c.trail[j - 1], p1 = c.trail[j];
+        ctx.strokeStyle = `rgba(120,230,255,${(1 - p1.age / 0.9) * 0.85})`; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+      }
+      ctx.strokeStyle = `rgba(92,225,255,${0.12 + 0.35 * pulse * strength})`; ctx.lineWidth = 10;
+      ctx.beginPath(); ctx.moveTo(t.x, t.y - 10); ctx.lineTo(c.pos.x, c.pos.y); ctx.stroke();
+      ctx.strokeStyle = `rgba(235,252,255,${0.5 + 0.5 * pulse})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(t.x, t.y - 10); ctx.lineTo(c.pos.x, c.pos.y); ctx.stroke();
+      const fg = ctx.createRadialGradient(c.pos.x, c.pos.y, 1, c.pos.x, c.pos.y, 16 + 6 * pulse);
+      fg.addColorStop(0, 'rgba(255,255,255,0.95)'); fg.addColorStop(0.4, 'rgba(92,225,255,0.5)'); fg.addColorStop(1, 'rgba(92,225,255,0)');
+      ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(c.pos.x, c.pos.y, 16 + 6 * pulse, 0, 6.283); ctx.fill();
+    });
+  }
+  ctx.restore();
+}
+
+// ---------- Ship art: each hull's static body is painted once (lit plates, shadows, greebles) into a
+// cached canvas; flames, heat glow, the scanner dish and the tool turrets are drawn live on top.
+const ShipArt = (() => {
+  const RES = 3;   // cache pixels per ship unit
+  let c = null, seed = 7;
+  const OCH = ['#5e4718', '#b08834', '#e8c676'], GRY = ['#22262e', '#4b5260', '#8d96a8'], STL = ['#3a404c', '#7d8596', '#c7ccd6'], DRK = ['#111319', '#262a33', '#454b58'];
+  const RUST = ['#4a3020', '#8a5a36', '#c08a5c'], WORN = ['#3e3a32', '#7a7262', '#b8ad94'], EDGE = '#0b0d12';
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const poly = p => { c.beginPath(); p.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); };
+  const bbox = p => [Math.min(...p.map(q => q[0])), Math.min(...p.map(q => q[1])), Math.max(...p.map(q => q[0])), Math.max(...p.map(q => q[1]))];
+  const sx = (s, x) => s * x;
+  function plate(p, pal, lw = 1.6) {
+    const [x0, y0, x1, y1] = bbox(p);
+    const g = c.createLinearGradient(x0, y0, x0 + (x1 - x0) * 0.25, y1);
+    g.addColorStop(0, pal[2]); g.addColorStop(0.5, pal[1]); g.addColorStop(1, pal[0]);
+    poly(p); c.fillStyle = g; c.fill();
+    c.save(); poly(p); c.clip();
+    c.translate(1.6, 1.6); poly(p); c.strokeStyle = 'rgba(255,255,255,0.32)'; c.lineWidth = 2; c.stroke();
+    c.translate(-3.2, -3.2); poly(p); c.strokeStyle = 'rgba(0,0,0,0.5)'; c.lineWidth = 2.4; c.stroke();
+    c.restore();
+    poly(p); c.strokeStyle = EDGE; c.lineWidth = lw; c.stroke();
+  }
+  const rplate = (x, y, w, h, pal, lw) => plate([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], pal, lw);
+  function shadow(p, dx = 8, dy = 12, blur = 12) { c.save(); c.filter = `blur(${blur * RES}px)`; c.translate(dx, dy); poly(p); c.fillStyle = 'rgba(0,0,0,0.6)'; c.fill(); c.restore(); }
+  function greeble(x, y, w, h, n = 10, tone = 'grey') {
+    for (let i = 0; i < n; i++) {
+      const gw = 3 + rnd() * Math.min(14, w * 0.4), gh = 2 + rnd() * Math.min(10, h * 0.4);
+      const gx = x + rnd() * Math.max(1, w - gw), gy = y + rnd() * Math.max(1, h - gh), k = rnd();
+      if (k < 0.45) { c.fillStyle = tone === 'grey' ? `rgba(${k < 0.2 ? '255,255,255,0.10' : '0,0,0,0.28'})` : `rgba(${k < 0.2 ? '255,240,200,0.14' : '40,25,0,0.28'})`; c.fillRect(gx, gy, gw, gh); c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = 0.6; c.strokeRect(gx, gy, gw, gh); }
+      else if (k < 0.75) { c.fillStyle = 'rgba(0,0,0,0.4)'; for (let v = 0; v < gw; v += 2) c.fillRect(gx + v, gy, 1, gh); }
+      else { c.fillStyle = 'rgba(0,0,0,0.45)'; c.beginPath(); c.arc(gx, gy, 1 + rnd() * 1.5, 0, 6.283); c.fill(); }
+    }
+  }
+  function seams(lines, a = 0.45) { c.strokeStyle = `rgba(0,0,0,${a})`; c.lineWidth = 1; for (const [x0, y0, x1, y1] of lines) { c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); } c.strokeStyle = 'rgba(255,255,255,0.12)'; for (const [x0, y0, x1, y1] of lines) { c.beginPath(); c.moveTo(x0 + 1, y0 + 1); c.lineTo(x1 + 1, y1 + 1); c.stroke(); } }
+  function hazard(x, y, w, h) { c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.fillStyle = '#111'; c.fillRect(x, y, w, h); c.fillStyle = '#e8b93c'; const s = Math.min(w, h); for (let i = x - s * 2; i < x + w + s * 2; i += s * 1.6) { poly([[i, y + h], [i + s * 0.8, y + h], [i + s * 1.6, y], [i + s * 0.8, y]]); c.fill(); } c.restore(); }
+  function lights(x, y, n, dx, col = '#9fe8ff', s = 1.6) { for (let i = 0; i < n; i++) { c.fillStyle = col; c.shadowColor = col; c.shadowBlur = 6 * RES; c.fillRect(x + i * dx - s / 2, y - s / 2, s * 1.6, s); } c.shadowBlur = 0; }
+  function windows(x, y, n, dx, w = 3, h = 2, col = '#bfeeff') { c.fillStyle = col; c.shadowColor = '#7fd8ff'; c.shadowBlur = 4 * RES; for (let i = 0; i < n; i++) c.fillRect(x + i * dx, y, w, h); c.shadowBlur = 0; }
+  // engine housings only: the flames are drawn live
+  function nozzleL(x, y, r) { rplate(x, y - r, 9, r * 2, DRK, 1.2); }
+  function nozzleD(x, y, r) { rplate(x - r, y - 8, r * 2, 9, DRK, 1.2); }
+  // armoured turret ring: the tool head sits on it
+  function mount(x, y, s = 1, ring = '#c99a3a') {
+    c.save(); c.translate(x, y); c.scale(s, s);
+    c.fillStyle = 'rgba(0,0,0,0.5)'; c.beginPath(); c.arc(1.5, 2, 11, 0, 6.283); c.fill();
+    const rg = c.createRadialGradient(-3, -3, 1, 0, 0, 11); rg.addColorStop(0, '#9aa2b3'); rg.addColorStop(1, '#2b3039');
+    c.fillStyle = rg; c.beginPath(); c.arc(0, 0, 10, 0, 6.283); c.fill(); c.strokeStyle = EDGE; c.lineWidth = 1.2; c.stroke();
+    c.strokeStyle = ring; c.lineWidth = 1.4; c.beginPath(); c.arc(0, 0, 7.5, 0, 6.283); c.stroke();
+    c.restore();
+  }
+  function cockpit(x, y, w, h) {
+    const g = c.createLinearGradient(x, y - h, x, y + h); g.addColorStop(0, '#d6f6ff'); g.addColorStop(0.4, '#4aa8d8'); g.addColorStop(1, '#0e2a44');
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, w, h, 0, 0, 6.283); c.fill(); c.strokeStyle = EDGE; c.lineWidth = 1.2; c.stroke();
+    c.fillStyle = 'rgba(255,255,255,0.6)'; c.beginPath(); c.ellipse(x - w * 0.3, y - h * 0.35, w * 0.25, h * 0.3, -0.4, 0, 6.283); c.fill();
+  }
+  function rustPatch(x, y, r) { const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, 'rgba(120,60,20,0.55)'); g.addColorStop(1, 'rgba(120,60,20,0)'); c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 6.283); c.fill(); }
+  function navLights(x, y) { for (const [lx, col] of [[-x, '#ff4a4a'], [x, '#4aff7a']]) { c.fillStyle = col; c.shadowColor = col; c.shadowBlur = 10 * RES; c.beginPath(); c.arc(lx, y, 2.4, 0, 6.283); c.fill(); } c.shadowBlur = 0; }
+
+  // ---- tier 1 · PROSPECTOR (Scrapper with side thrusters)
+  function prospector() {
+    seed = 151;
+    const hull = [[-16, -52], [16, -52], [26, -38], [28, 30], [18, 46], [-18, 46], [-28, 30], [-26, -38]];
+    shadow([...hull, [-40, -20], [40, -20]]);
+    nozzleD(-10, 54, 5); nozzleD(10, 54, 5);
+    for (const s of [-1, 1]) { rplate(s < 0 ? -36 : 26, -24, 10, 34, DRK, 1.2); nozzleD(s * 31, 16, 3); }
+    plate(hull, WORN, 2);
+    plate([[11, 0], [25, 0], [25, 22], [11, 22]], RUST, 1.2); plate([[-25, -30], [-11, -30], [-11, -12], [-25, -12]], STL, 1.2);
+    rustPatch(-12, 16, 10);
+    plate([[-18, -52], [18, -52], [12, -66], [-12, -66]], DRK, 1.5);
+    rplate(-8, -32, 16, 44, DRK, 1.2); greeble(-7, -30, 14, 40, 8);
+    hazard(-24, 30, 48, 4); cockpit(-14, 4, 6, 9); navLights(27, 30);
+    mount(0, -58, 1.1, '#b3a07c');
+  }
+  // ---- tier 2 · EXCAVATOR (pod-gun excavator: a gun at the front of each pod)
+  function excavator() {
+    seed = 211;
+    const pw = 22, px = 32, py0 = -56, py1 = 52;
+    const pod = s => [[sx(s, px - 2), py0 + 10], [sx(s, px + 12), py0 - 2], [sx(s, px + pw + 2), py0 + 4], [sx(s, px + pw + 4), py1 - 8], [sx(s, px + pw - 2), py1 + 4], [sx(s, px + 2), py1 - 2]];
+    shadow([[-(px + pw), py0], [px + pw, py0], [px + pw, py1 + 6], [-(px + pw), py1 + 6], [-22, -74], [22, -74]]);
+    for (const x of [-14, 0, 14]) nozzleD(x, 64, 5);
+    for (const s of [-1, 1]) nozzleD(s * (px + pw / 2), py1 + 8, 5);
+    for (const s of [-1, 1]) { plate(pod(s), OCH, 1.8); greeble(s > 0 ? px + 4 : -(px + pw), py0 + 14, pw - 4, py1 - py0 - 24, 8, 'ochre'); hazard(s > 0 ? px + 2 : -(px + pw), py0 + 20, pw - 2, 4); }
+    plate([[-24, -58], [24, -58], [32, -46], [32, 42], [24, 58], [-24, 58], [-32, 42], [-32, -46]], GRY, 2);
+    plate([[-28, -58], [28, -58], [18, -70], [-18, -70]], DRK, 1.4); hazard(-24, -60, 48, 4);
+    rplate(-22, -26, 44, 54, DRK, 1.4);
+    c.strokeStyle = '#9c7428'; c.lineWidth = 2.5; for (const x of [-11, 0, 11]) { c.beginPath(); c.moveTo(x, -26); c.lineTo(x, 28); c.stroke(); }
+    plate([[4, -50], [24, -50], [24, -32], [4, -32]], STL, 1.2); windows(6, -47, 3, 6, 4, 3);
+    hazard(-26, 40, 52, 5);
+    navLights(px + pw - 2, py1 - 12);
+    mount(-44, -52); mount(44, -52);
+  }
+  // ---- tier 3 · LEVIATHAN (barge-bulwark: ore holds behind an armoured bow), drawn 1.5x and shifted
+  function leviathan() {
+    seed = 521;
+    c.translate(30, 0); c.scale(1.5, 1.5);
+    const hull = [[-86, -26], [40, -28], [68, -20], [86, 0], [68, 20], [40, 28], [-86, 26], [-94, 0]];
+    shadow([...hull, [-74, -42], [30, -42]], 6, 9, 9);
+    nozzleL(-106, -10, 7); nozzleL(-106, 10, 7);
+    plate(hull, GRY, 1.6);
+    plate([[36, -28], [68, -20], [86, 0], [68, 20], [36, 28], [50, 0]], OCH, 1.4); hazard(58, -5, 20, 10);
+    for (const hx of [-72, -34, 4]) { rplate(hx, -18, 34, 36, OCH, 1.1); seams([[hx + 11, -18, hx + 11, 18], [hx + 23, -18, hx + 23, 18]], 0.5); greeble(hx + 2, -16, 30, 32, 5, 'ochre'); }
+    rplate(-78, -38, 112, 9, DRK, 1.1);
+    plate([[-94, 0], [-86, -26], [-80, -26], [-80, 26], [-86, 26]], STL, 1); windows(-87, -10, 4, 6, 2.2, 3);
+    c.fillStyle = '#0d0f14'; c.fillRect(-74, 20, 112, 5);   // heat-vent channel (vents glow live)
+    navLights(0, 0);
+    for (const x of [-64, -36, -8, 20]) mount(x, -36, 0.95);
+  }
+  // ---- tier 4 · COLOSSUS (Orca-Hulk: command section, cargo block, gun section, six guns)
+  function section(x0, x1, w, pal) { plate([[x0, -w], [x1 - 12, -w], [x1, -w + 12], [x1, w - 12], [x1 - 12, w], [x0, w], [x0 - 10, w - 10], [x0 - 10, -w + 10]], pal, 2); greeble(x0 + 4, -w + 4, x1 - x0 - 12, w - 12, 18, pal === OCH ? 'ochre' : 'grey'); greeble(x0 + 4, 10, x1 - x0 - 12, w - 14, 18, pal === OCH ? 'ochre' : 'grey'); }
+  function colossus() {
+    seed = 621;
+    c.translate(-60, 0);   // shifted aft so the bow clears the heat gauge
+    shadow([[-250, -52], [250, -52], [272, 0], [250, 52], [-250, 52]], 12, 16);
+    for (const y of [-24, 0, 24]) nozzleL(-268, y, 9);
+    rplate(-240, -12, 480, 24, DRK, 1.6); lights(-230, 0, 46, 10);
+    section(-252, -150, 40, GRY);
+    plate([[-138, -54], [60, -54], [60, 54], [-138, 54]], GRY, 2.2);
+    for (let i = 0; i < 3; i++) { const x = -132 + i * 66; rplate(x, -48, 60, 96, OCH, 1.6); seams([[x, -16, x + 60, -16], [x, 16, x + 60, 16]], 0.5); greeble(x + 3, -46, 54, 92, 10, 'ochre'); }
+    section(76, 250, 44, GRY);
+    c.fillStyle = '#0d0f14'; c.fillRect(86, 26, 150, 8);   // heat-vent channel
+    plate([[230, -44], [272, -24], [272, 24], [230, 44]], OCH, 1.8); hazard(246, -6, 20, 12);
+    plate([[-240, -58], [-170, -58], [-160, -40], [-244, -40]], STL, 1.8); windows(-232, -53, 10, 6);
+    // gun rail over the cargo block, sockets on the gun section
+    plate([[-128, -54], [44, -54], [38, -64], [-122, -64]], OCH, 1.6); hazard(-118, -58, 152, 3);
+    for (const x of [-100, -40, 20]) mount(x, -62, 1.15);
+    for (const x of [120, 165, 210]) { rplate(x - 14, -46, 28, 12, STL, 1.4); mount(x, -40, 1.15); }
+    navLights(0, 0);
+  }
+  const DESIGNS = [
+    { draw: prospector, box: [-50, -80, 50, 70] },
+    { draw: excavator, box: [-70, -84, 70, 80] },
+    { draw: leviathan, box: [-150, -80, 175, 72] },
+    { draw: colossus, box: [-350, -96, 252, 96] },
+  ];
+  const cache = [];
+  // The browser can silently wipe off-screen canvases (long pause in a background tab, GPU reset),
+  // so a lost cache is detected and repainted.
+  const lost = a => (a.ctx.isContextLost && a.ctx.isContextLost()) || a.cv.width === 0;
+  function get(tier) {
+    if (cache[tier] && !lost(cache[tier])) return cache[tier];
+    const d = DESIGNS[tier], [x0, y0, x1, y1] = d.box;
+    const cv = document.createElement('canvas');
+    cv.width = Math.ceil((x1 - x0) * RES); cv.height = Math.ceil((y1 - y0) * RES);
+    c = cv.getContext('2d');
+    cv.addEventListener('contextlost', () => { cache[tier] = null; });
+    cv.addEventListener('contextrestored', () => { cache[tier] = null; });
+    const cctx = c;
+    c.scale(RES, RES); c.translate(-x0, -y0); c.lineJoin = 'round';
+    d.draw();
+    c = null;
+    return (cache[tier] = { cv, ctx: cctx, x0, y0, w: x1 - x0, h: y1 - y0 });
+  }
+  // repaint fresh whenever the tab comes back into view, in case the cache was cleared without notice
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) cache.length = 0; });
+  function draw(ctx, tier) { const a = get(tier); ctx.drawImage(a.cv, a.x0, a.y0, a.w, a.h); }
+  return { draw, get };
+})();
+
+function drawShip() {
+  // Top-down. The hull body is a cached painting (ShipArt); flames, radiators, heat vents, tool lights,
+  // the scanner dish and the tool heads are drawn live from HULL_GEOM.
+  const bob = Math.sin(G.time * 1.6) * 4;
+  const travelling = G.phase === 'travel';
+  const tl = lvl('thruster'), hsLvl = lvl('heatsink'), tier = hullTier(), g = geom();
+  const ink = '#15181f', gun = '#2b2f3a', gunLight = '#474d5c';
+  const poly = pts => { ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); };
+  const hk = clamp(G.heat / TUNING.heat.max, 0, 1);
+  const heatCol = () => `rgb(${50 + 77 * hk},${60 + 164 * hk},${80 + 175 * hk})`;   // Overdrive charge: dark to cyan
+  ctx.save();
+  ctx.translate(SHIP.x, SHIP.y + bob);
+  ctx.scale(SHIP.k, SHIP.k);
+  ctx.lineJoin = 'round';
+
+  // engine flames (down for nose-up hulls, left for side-on hulls)
+  const flameLen = (travelling ? 44 + tl * 12 : 8 + tl * 3) * rand(0.85, 1.1);
+  for (const [fx, fy, fw, f, dir] of g.engines) {
+    const L = flameLen * f;
+    ctx.fillStyle = (() => { const gr = dir === 'L' ? ctx.createLinearGradient(fx, 0, fx - L, 0) : ctx.createLinearGradient(0, fy, 0, fy + L); gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.25, '#8fdcff'); gr.addColorStop(1, 'rgba(60,120,255,0)'); return gr; })();
+    ctx.beginPath();
+    if (dir === 'L') { ctx.moveTo(fx, fy - fw); ctx.quadraticCurveTo(fx - L * 1.3, fy, fx, fy + fw); }
+    else { ctx.moveTo(fx - fw, fy); ctx.quadraticCurveTo(fx, fy + L * 1.3, fx + fw, fy); }
+    ctx.closePath(); ctx.fill();
+  }
+
+  // radiator panels (heat sinks) fold out from the sides of the small hulls and glow with heat
+  if (hsLvl > 0 && tier < 2) {
+    for (const side of [-1, 1]) {
+      const len = 10 + hsLvl * 10, x0 = side > 0 ? g.radX : -g.radX - len;
+      ctx.fillStyle = gun; ctx.fillRect(x0, -8, len, 32);
+      for (let i = 0; i < len; i += 4) { ctx.fillStyle = heatCol(); ctx.fillRect(x0 + i + 0.5, -6, 2.5, 28); }
+      ctx.strokeStyle = ink; ctx.lineWidth = 1.2; ctx.strokeRect(x0, -8, len, 32);
+    }
+  }
+
+  // the hull body
+  if (G.shipGlow > 0) { ctx.shadowColor = '#5be38a'; ctx.shadowBlur = 26 * G.shipGlow; }
+  ShipArt.draw(ctx, tier);
+  ctx.shadowBlur = 0;
+
+  // heat vents on the big hulls: one bank lights per heat sink
+  if (g.vents) {
+    const [vx, vy, vw, vh, n] = g.vents, bw = vw / n;
+    for (let v = 0; v < n; v++) for (let k = 0; k < 4; k++) {
+      ctx.fillStyle = v < hsLvl ? heatCol() : '#2c313b';
+      ctx.fillRect(vx + v * bw + 3 + k * (bw - 6) / 4, vy, (bw - 6) / 4 - 2, vh);
+    }
+  }
+  // engine glow strips: brighter while travelling
+  ctx.fillStyle = travelling ? '#d8f4ff' : '#4d7fae';
+  for (const [fx, fy, fw, , dir] of g.engines) { if (dir === 'L') ctx.fillRect(fx - 1, fy - fw * 0.7, 2.5, fw * 1.4); else ctx.fillRect(fx - fw * 0.7, fy - 2, fw * 1.4, 2.5); }
+  // tool lights: one per tool, lit if owned, pulsing on the active one
+  const [lx, ly, ldx] = g.toolLights;
+  TOOL_ORDER.forEach((t, i) => {
+    const owned = S.tools.includes(t), on = t === S.tool;
+    ctx.fillStyle = owned ? TUNING.tools[t].color : '#3a3f4c';
+    ctx.globalAlpha = owned ? (on ? 0.75 + 0.25 * Math.sin(G.time * 6) : 0.5) : 1;
+    ctx.beginPath(); ctx.arc(lx + i * ldx, ly, 2.4, 0, 6.283); ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+
+  // scanner dish
+  const sc = SCANNERS[S.scanner], sTier = lvl('scantier'), [dx, dy] = g.dish;
+  ctx.strokeStyle = ink; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(dx, dy + 9); ctx.lineTo(dx, dy); ctx.stroke();
+  ctx.strokeStyle = sc.color; ctx.lineWidth = 3 + sTier;
+  ctx.beginPath(); ctx.arc(dx, dy + 2, 8 + sTier * 3, Math.PI * 1.08, Math.PI * 1.92); ctx.stroke();
+  const ping = (G.time % 2) / 2;
+  ctx.globalAlpha = 1 - ping; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.arc(dx, dy - 4, 5 + ping * 30, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // mining turrets: aim at their targets, styled per tool (they pop up on a swap)
+  const mining = G.phase === 'mining' && G.ast;
+  const tg = mining ? mineTargets() : null, T = turretPos();
+  const pop = (1 - 0.4 * (G.toolSwap / 0.25)) * (g.ts || 1);
+  g.turrets.forEach((tp, i) => {
+    const [tx, tyy] = Array.isArray(tp) ? tp : [tp, g.ty];
+    const ang = tg && tg[i] ? Math.atan2(tg[i].y - T[i].y, tg[i].x - T[i].x) + Math.PI / 2 : 0;
+    ctx.save();
+    ctx.translate(tx, tyy); ctx.scale(pop, pop); ctx.rotate(ang);
+    if (S.tool === 'drill') {
+      ctx.fillStyle = gunLight; ctx.fillRect(-4, -17, 8, 17);
+      ctx.strokeStyle = ink; ctx.lineWidth = 1; ctx.strokeRect(-4, -17, 8, 17);
+      if (!mining || G.fx.probe < 0.05) { ctx.fillStyle = '#c9c2b4'; poly([[-3, -17], [0, -23], [3, -17]]); ctx.fill(); }
+    } else if (S.tool === 'lance') {
+      ctx.fillStyle = gunLight; poly([[-3, 0], [3, 0], [5, -15], [-5, -15]]); ctx.fill();
+      ctx.strokeStyle = ink; ctx.lineWidth = 1; ctx.stroke();
+      for (let k = 0; k < 2; k++) { ctx.fillStyle = `rgba(255,${120 + 50 * Math.sin(G.time * 8 + k)},60,0.95)`; ctx.fillRect(-5, -6 - k * 5, 10, 2); }
+      ctx.fillStyle = '#ff6a3c'; ctx.beginPath(); ctx.arc(0, -16, 3, 0, 6.283); ctx.fill();
+    } else if (S.tool === 'sonic') {
+      ctx.fillStyle = gunLight; ctx.fillRect(-2, -10, 4, 10);
+      ctx.strokeStyle = '#d6d0e4'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(0, -6, 9, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+      ctx.fillStyle = '#ff7ad9'; ctx.beginPath(); ctx.arc(0, -13, 2.6 + Math.sin(G.time * 20), 0, 6.283); ctx.fill();
+    } else {
+      ctx.fillStyle = gunLight; ctx.fillRect(-4, -19, 3, 19); ctx.fillRect(1, -19, 3, 19);
+      ctx.fillStyle = '#7fe8ff'; ctx.fillRect(-4, -21, 3, 3); ctx.fillRect(1, -21, 3, 3);
+    }
+    const hg = ctx.createRadialGradient(-2, -2, 1, 0, 0, 7); hg.addColorStop(0, '#6a7284'); hg.addColorStop(1, gun);
+    ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(0, 0, 7, 0, 6.283); ctx.fill();
+    ctx.strokeStyle = tier === 0 ? '#b3a07c' : '#e3b85c'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = TUNING.tools[S.tool].color; ctx.beginPath(); ctx.arc(0, 0, 2.2, 0, 6.283); ctx.fill();
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const p of G.particles) {
+    const k = p.life / p.max;
+    ctx.globalAlpha = Math.min(1, k * 1.5);
+    if (p.kind === 'rock') {
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+      ctx.fillStyle = p.color; ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.8);
+      ctx.restore();
+    } else if (p.kind === 'spark') {
+      ctx.strokeStyle = p.color; ctx.lineWidth = p.size * 0.7;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03); ctx.stroke();
+    } else if (p.kind === 'frag') {
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+      ctx.beginPath(); p.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath();
+      ctx.fillStyle = p.fill; ctx.fill();
+      if (p.glass) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1; ctx.stroke();
+      } else if (p.hot) {   // glowing edges cool from yellow-white to dull red
+        ctx.strokeStyle = `rgba(255,${90 + 140 * k},${30 + 60 * k},${0.35 + 0.65 * k})`; ctx.lineWidth = 1.2 + 1.5 * k;
+        ctx.shadowColor = '#ff8a3c'; ctx.shadowBlur = 10 * k; ctx.stroke(); ctx.shadowBlur = 0;
+      } else {
+        ctx.strokeStyle = p.edge; ctx.lineWidth = 1; ctx.stroke();
+      }
+      ctx.restore();
+    } else if (p.kind === 'glint') {
+      const tw = p.size * (1 + Math.abs(Math.sin(p.life * 30)));
+      ctx.fillStyle = p.color; ctx.fillRect(p.x - tw, p.y - 0.6, tw * 2, 1.2); ctx.fillRect(p.x - 0.6, p.y - tw, 1.2, tw * 2);
+    } else if (p.kind === 'plasma') {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.6 + 0.4 * k), 0, 6.283); ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+    } else if (p.kind === 'steam') {
+      ctx.fillStyle = p.color; ctx.globalAlpha = k * 0.7;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (2 - k), 0, 6.283); ctx.fill();
+    } else {
+      ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 6.283); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+function drawFlyers() {
+  for (const f of G.flyers) {
+    if (f.t < 0) continue;
+    const t = easeOut(clamp(f.t / f.dur, 0, 1)), u = 1 - t;
+    const x = u * u * f.x0 + 2 * u * t * f.cx + t * t * f.x1;
+    const y = u * u * f.y0 + 2 * u * t * f.cy + t * t * f.y1;
+    ctx.fillStyle = RES[f.res].color;
+    ctx.shadowColor = RES[f.res].color; ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.moveTo(x, y - 6); ctx.lineTo(x + 6, y); ctx.lineTo(x, y + 6); ctx.lineTo(x - 6, y); ctx.closePath(); ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+}
+function drawPopups() {
+  for (const p of G.popups) {
+    ctx.globalAlpha = Math.min(1, p.life / p.max * 2);
+    font(p.size, 800); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.strokeText(p.text, p.x, p.y);
+    ctx.fillStyle = p.color; ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawTopBar() {
+  ctx.fillStyle = 'rgba(10,12,24,0.92)'; ctx.fillRect(0, 0, TUNING.W, 52);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(0, 52, TUNING.W, 1);
+  for (const k of ['iron', 'ice', 'copper', 'crystal']) {
+    const p = RES_POS[k], pop = 1 + G.pop[k] * 0.25;
+    const known = (k !== 'copper' || S.seenMetallic) && (k !== 'crystal' || S.seenCrystal);
+    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(pop, pop);
+    ctx.fillStyle = known ? RES[k].color : '#444b5c';
+    ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(9, 0); ctx.lineTo(0, 9); ctx.lineTo(-9, 0); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    text(known ? `${RES[k].name}  ${Math.max(0, Math.floor(G.disp[k]))}` : '???', p.x + 18, p.y + 6, { size: 16, weight: 600, color: known ? '#e8ecf6' : '#7a8090' });
+  }
+  text(`Sector ${S.meta.sector}`, 596, 32, { size: 14, weight: 700, color: S.meta.jumps ? CHARTER : 'rgba(232,236,246,0.7)' });
+  if (S.meta.jumps > 0 || S.meta.charters > 0) {
+    button(682, 10, 124, 32, { label: '', on: () => { G.perks = { afterJump: false }; sfx.click(); } });
+    charterIcon(700, 26, 7);
+    text(`Perks · ${S.meta.charters}`, 714, 31, { size: 14, weight: 600 });
+  }
+  button(814, 10, 140, 32, { label: 'Pause  [P]', size: 14, on: () => { G.paused = true; } });
+  // mining speed: changes only when you upgrade (ship, tool power, drones), so it's a steady scoreboard for upgrades
+  const sp = Math.round(miningSpeed()), rock = G.ast || G.next;
+  text(`Mining speed ${sp.toLocaleString()}`, TUNING.W - 16, 26, { size: 16, weight: 700, align: 'right' });
+  if (rock) {
+    const m = toolMult(S.tool, rock.type), tag = m >= 1.5 ? 'FAST' : m < 1 ? 'SLOW' : 'OK';
+    text(`x${m} ${tag} on ${G.ast ? 'this' : 'next'} rock · ${S.mined} mined`, TUNING.W - 16, 43, { size: 11, align: 'right', color: m >= 1.5 ? '#8ff0b0' : m < 1 ? '#ff9a8c' : 'rgba(232,236,246,0.65)' });
+  }
+}
+function drawLeftColumn() {
+  text('NEXT ROCKS', 16, 150, { size: 11, weight: 700, color: 'rgba(232,236,246,0.55)' });
+  G.queue.slice(0, previewCount()).forEach((a, i) => {
+    const x = 16, y = 160 + i * 58, w = 196, h = 50;
+    rr(x, y, w, h, 8); ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fill();
+    ctx.strokeStyle = a.rich || a.type === 'treasure' ? '#ffd75e' : 'rgba(255,255,255,0.18)'; ctx.lineWidth = a.type === 'treasure' ? 2 : 1; ctx.stroke();
+    ctx.fillStyle = TYPES[a.type].fill; ctx.strokeStyle = TYPES[a.type].edge; ctx.lineWidth = 2;
+    const r = a.size === 'S' ? 9 : a.size === 'M' ? 12 : 15;
+    ctx.beginPath(); ctx.arc(x + 26, y + 25, r, 0, 6.283); ctx.fill(); ctx.stroke();
+    text(a.type === 'treasure' ? 'TREASURE!' : `${TYPES[a.type].name}, ${TUNING.sizes[a.size].label}${a.rich ? ' ★' : ''}`, x + 50, y + 21, { size: 14, weight: a.type === 'treasure' ? 800 : 600, color: a.rich || a.type === 'treasure' ? '#ffd75e' : '#e8ecf6' });
+    text(a.type === 'treasure' ? `${TUNING.treasure.time}s to crack it, any tool` : `best: ${TUNING.tools[bestOwnedTool(a.type)].name}`, x + 50, y + 39, { size: 11, color: 'rgba(232,236,246,0.6)' });
+  });
+  // your ship: hull, turrets, and how far each upgrade can go on this hull
+  const t = hullTier(), h = HULLS[t], by = 160 + previewCount() * 58 + 14;
+  rr(16, by, 196, 170, 8); ctx.fillStyle = 'rgba(255,255,255,0.04)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,215,94,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+  text('YOUR SHIP', 28, by + 20, { size: 11, weight: 700, color: 'rgba(232,236,246,0.55)' });
+  text(h.name, 28, by + 42, { size: 16, weight: 700, color: '#ffd75e' });
+  text(`Tier ${t + 1} of ${HULLS.length} · ${h.turrets} turret${h.turrets > 1 ? 's' : ''}`, 28, by + 60, { size: 12, color: 'rgba(232,236,246,0.7)' });
+  [
+    `Thrusters: Mk ${ROMAN[lvl('thruster')]} of ${ROMAN[CAPS.thruster[t]]}`,
+    `Overdrive cores: ${lvl('heatsink')} of ${CAPS.heatsink[t]}`,
+    `Tool power: ${lvl('power')} of ${CAPS.power[t]}`,
+    `Scanner: Mk ${ROMAN[lvl('scantier')]} of ${ROMAN[CAPS.scantier[t]]}`,
+    `Drones: ${droneCount()} of ${CAPS.dronebay[t] + perk('drone')}`,
+  ].forEach((line, i) => text(line, 28, by + 84 + i * 17, { size: 12, color: 'rgba(232,236,246,0.8)' }));
+}
+// Clickable modules on the ship (screen-space rectangles that follow the ship's bob)
+function shipHotspots() {
+  const bob = Math.sin(G.time * 1.6) * 4, k = SHIP.k;
+  const g = geom(), tps = g.turrets.map(t => (Array.isArray(t) ? t : [t, g.ty]));
+  const minX = Math.min(...tps.map(p => p[0])) - 14, maxX = Math.max(...tps.map(p => p[0])) + 14, minY = Math.min(...tps.map(p => p[1])) - 22, maxY = Math.max(...tps.map(p => p[1])) + 10;
+  const dishX = SHIP.x + k * g.dish[0], dishY = SHIP.y + bob + k * (g.dish[1] - 2);
+  return {
+    tool: { x: SHIP.x + k * minX, y: SHIP.y + bob + k * minY, w: k * (maxX - minX), h: k * (maxY - minY) },
+    scanner: { x: dishX - 24, y: dishY - 24, w: 48, h: 48, cx: dishX, cy: dishY },
+  };
+}
+function drawShipUI() {
+  const hs = shipHotspots();
+  const type = G.ast ? G.ast.type : G.next ? G.next.type : null;
+  const better = type && toolMult(bestOwnedTool(type), type) > toolMult(S.tool, type);
+  const t = rectToScreen(hs.tool), hoverT = pointIn(G.mouse, t.x, t.y, t.w, t.h) || G.picker === 'tool';
+  if (hoverT || better) {
+    ctx.strokeStyle = hoverT ? '#e8ecf6' : `rgba(91,227,138,${0.5 + 0.5 * Math.sin(G.time * 6)})`;
+    ctx.lineWidth = 2; rr(t.x - 4, t.y - 4, t.w + 8, t.h + 8, 10); ctx.stroke();
+  }
+  G.buttons.push({ x: t.x, y: t.y, w: t.w, h: t.h, on: () => { G.picker = G.picker === 'tool' ? null : 'tool'; sfx.click(); } });
+  const tl = geom().toolLabel, tlp = tl ? toScreen(SHIP.x + SHIP.k * tl[0], SHIP.y + SHIP.k * tl[1]) : null;
+  const tlx = tlp ? tlp.x : t.x + t.w + 14, tly = tlp ? tlp.y : t.y + 30;
+  text(`TOOL: ${TUNING.tools[S.tool].name}`, tlx, tly, { size: 14, weight: 700, color: TUNING.tools[S.tool].color });
+  text(better ? 'better tool available: click' : 'click to swap', tlx, tly + 17, { size: 11, color: better ? '#5be38a' : 'rgba(232,236,246,0.55)' });
+  const sc = rectToScreen(hs.scanner), hoverS = pointIn(G.mouse, sc.x, sc.y, sc.w, sc.h) || G.picker === 'scanner';
+  if (hoverS) { ctx.strokeStyle = '#e8ecf6'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(sc.cx, sc.cy, 26, 0, 6.283); ctx.stroke(); }
+  G.buttons.push({ x: sc.x, y: sc.y, w: sc.w, h: sc.h, on: () => { G.picker = G.picker === 'scanner' ? null : 'scanner'; sfx.click(); } });
+  const lp = geom().label ? toScreen(SHIP.x + SHIP.k * geom().label[0], SHIP.y + SHIP.k * geom().label[1]) : null;
+  const lx = lp ? lp.x : sc.x - 10, ly = lp ? lp.y : sc.cy;
+  text(`SCANNER: ${SCANNERS[S.scanner].name}`, lx, ly - 2, { size: 14, weight: 700, align: 'right', color: SCANNERS[S.scanner].color });
+  text(`Mk ${ROMAN[lvl('scantier')]} · click to swap`, lx, ly + 15, { size: 11, align: 'right', color: 'rgba(232,236,246,0.55)' });
+}
+function drawPicker() {
+  if (!G.picker) return;
+  const type = G.ast ? G.ast.type : G.next ? G.next.type : null;
+  const isTool = G.picker === 'tool';
+  const ids = isTool ? TOOL_ORDER : SCANNER_ORDER;
+  const w = 270, rowH = 52, h = 44 + ids.length * (rowH + 6);
+  const x = isTool ? SHIP.x + 110 : SHIP.x - 130 - w, y = isTool ? SHIP.y - 300 : SHIP.y - 190;
+  rr(x, y, w, h, 12);
+  ctx.fillStyle = 'rgba(12,15,30,0.97)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1; ctx.stroke();
+  text(isTool ? 'SWAP TOOL MODULE' : 'SWAP SCANNER MODULE', x + 14, y + 24, { size: 11, weight: 700, color: 'rgba(232,236,246,0.6)' });
+  ids.forEach((id, i) => {
+    const by = y + 36 + i * (rowH + 6);
+    if (isTool) {
+      const owned = S.tools.includes(id), m = type ? toolMult(id, type) : 1;
+      button(x + 10, by, w - 20, rowH, {
+        label: owned ? `${i + 1}  ${TUNING.tools[id].name}` : 'Locked',
+        sub: owned ? (type ? `x${m} ${m >= 1.5 ? 'FAST' : m < 1 ? 'SLOW' : 'OK'} on ${TYPES[type].name.toLowerCase()}${G.phase === 'travel' ? ' (next rock)' : ''}` : '') : 'buy it in upgrades',
+        subColor: !owned ? 'rgba(232,236,246,0.6)' : m >= 1.5 ? '#5be38a' : m < 1 ? '#ff7a6a' : 'rgba(232,236,246,0.6)',
+        disabled: !owned, active: S.tool === id, border: TUNING.tools[id].color, on: () => setTool(id),
+      });
+    } else {
+      const owned = S.scanners.includes(id), s = SCANNERS[id];
+      button(x + 10, by, w - 20, rowH, {
+        label: owned ? `${s.name} scanner` : 'Locked',
+        sub: owned ? (s.boost.length ? `more ${s.boost.join(' + ')} rocks` : 'no bias') : 'buy it in upgrades',
+        disabled: !owned, active: S.scanner === id, border: s.color, on: () => setScanner(id),
+      });
+    }
+  });
+}
+
+function drawGoal() {
+  const x = 140, y = 64, w = 600, h = 52;
+  const g = G.avail.find(it => !it.locked);
+  rr(x, y, w, h, 10);
+  ctx.fillStyle = 'rgba(10,12,24,0.75)'; ctx.fill();
+  const ready = g && canAfford(g.cost);
+  ctx.strokeStyle = ready ? '#5be38a' : 'rgba(255,255,255,0.15)'; ctx.lineWidth = ready ? 2 : 1; ctx.stroke();
+  if (!g || canJump()) {
+    if (canJump()) { ctx.strokeStyle = CHARTER; ctx.lineWidth = 2; rr(x, y, w, h, 10); ctx.stroke(); text('SECTOR JUMP READY', x + 14, y + 20, { size: 11, weight: 700, color: CHARTER }); text(`Jump for +${chartersPreview().total} Guild Charters (locked in)`, x + 14, y + 41, { size: 16, weight: 700 }); }
+    else text('Every upgrade bought.', x + w / 2, y + 31, { size: 16, align: 'center' });
+    return;
+  }
+  text(ready ? 'READY: BUY IT IN THE PANEL' : 'NEXT UPGRADE', x + 14, y + 20, { size: 11, weight: 700, color: ready ? '#5be38a' : 'rgba(232,236,246,0.55)' });
+  text(g.name, x + 14, y + 41, { size: 18, weight: 700 });
+  Object.keys(g.cost).forEach((k, i) => {
+    const bx = x + 290 + i * 100, need = g.cost[k], have = Math.min(S.res[k], need);
+    text(`${RES[k].name} ${Math.floor(have)}/${need}`, bx, y + 22, { size: 12, color: have >= need ? '#5be38a' : 'rgba(232,236,246,0.75)' });
+    rr(bx, y + 30, 90, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
+    rr(bx, y + 30, Math.max(4, 90 * have / need), 8, 4); ctx.fillStyle = RES[k].color; ctx.fill();
+  });
+}
+function drawHint() {
+  if (!G.hint || G.tut) return;
+  font(16, 600);
+  const w = ctx.measureText(G.hint).width + 32;
+  rr(SHIP.x - w / 2, TUNING.H - 50, w, 32, 16);
+  ctx.fillStyle = 'rgba(10,12,24,0.85)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,226,122,0.5)'; ctx.lineWidth = 1; ctx.stroke();
+  text(G.hint, SHIP.x, TUNING.H - 28, { size: 16, weight: 600, align: 'center', color: '#ffe9a8' });
+}
+function drawHeatColumn() {
+  const hx = 660, hy = 712, hw = 204, hh = 22, hk = G.heat / TUNING.heat.max, full = hk >= 1;
+  text('OVERDRIVE', hx, hy - 8, { size: 11, weight: 700, color: full ? '#7fe0ff' : 'rgba(232,236,246,0.65)' });
+  text(full ? 'READY' : `${Math.round(hk * 100)}%`, hx + hw, hy - 8, { size: 11, weight: 700, align: 'right', color: full ? '#7fe0ff' : 'rgba(232,236,246,0.7)' });
+  rr(hx, hy, hw, hh, 6); ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fill();
+  if (hk > 0.01) {
+    const g = ctx.createLinearGradient(hx, 0, hx + hw, 0); g.addColorStop(0, '#2b6c8a'); g.addColorStop(1, '#7fe0ff');
+    rr(hx, hy, Math.max(8, hw * hk), hh, 6); ctx.fillStyle = g; ctx.fill();
+    if (full) { ctx.strokeStyle = `rgba(191,242,255,${0.5 + 0.5 * Math.sin(G.time * 6)})`; ctx.lineWidth = 2; rr(hx - 2, hy - 2, hw + 4, hh + 4, 8); ctx.stroke(); }
+  }
+  button(hx, 748, hw, 58, {
+    label: 'OVERDRIVE  [Space]', sub: full ? (G.phase === 'mining' ? `blast ${Math.round(100 * blastFrac())}% off the rock` : 'ready for the next rock') : 'charging while you mine',
+    active: full && G.phase === 'mining', border: full ? '#7fe0ff' : undefined, disabled: !full, on: vent,
+  });
+}
+
+function drawPanel() {
+  const px = TUNING.PLAY_W, bottom = TUNING.H - 8, step = 84;
+  let top = 94;
+  ctx.fillStyle = '#0b0e1c'; ctx.fillRect(px, 53, 320, TUNING.H - 53);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(px, 53, 1, TUNING.H);
+  // tabs once contracts exist (after the first jump)
+  const cs = S.run.contracts;
+  if (cs.length) {
+    const tabs = [['upgrades', 'UPGRADES'], ['contracts', `CONTRACTS ${cs.filter(c => c.done).length}/${cs.length}`]];
+    let tx = px + 16;
+    tabs.forEach(([id, label]) => {
+      font(12, 800); const tw = ctx.measureText(label).width, on = (G.panelTab || 'upgrades') === id;
+      text(label, tx, 82, { size: 12, weight: 800, color: on ? '#e8ecf6' : 'rgba(232,236,246,0.6)' });
+      if (on) { ctx.fillStyle = id === 'contracts' ? CHARTER : '#e8ecf6'; ctx.fillRect(tx, 88, tw, 2); }
+      G.buttons.push({ x: tx - 8, y: 60, w: tw + 16, h: 36, on: () => { G.panelTab = id; sfx.click(); } });
+      tx += tw + 28;
+    });
+    if (G.panelTab === 'contracts') { drawContracts(px); return; }
+  } else text('UPGRADES', px + 16, 82, { size: 12, weight: 800, color: 'rgba(232,236,246,0.7)' });
+  if (canJump()) { drawJumpCard(px + 12, top, 296, 76); top += step; }
+  if (!G.avail.length && !canJump()) { text('Nothing to buy yet. Keep mining!', px + 160, 130, { size: 14, align: 'center', color: 'rgba(232,236,246,0.65)' }); return; }
+  const maxScroll = Math.max(0, G.avail.length * step - (bottom - top));
+  G.panelMax = maxScroll;
+  G.panelScroll = clamp(G.panelScroll || 0, 0, maxScroll);
+  const goal = G.avail.find(it => !it.locked);   // the same upgrade the goal banner points at
+  ctx.save(); ctx.beginPath(); ctx.rect(px, top - 4, 320, bottom - top + 4); ctx.clip();
+  G.avail.forEach((it, i) => {
+    const x = px + 12, y = top + i * step - G.panelScroll, w = 296, h = 76;
+    if (y + h < top - 4 || y > bottom) return;
+    const locked = it.locked > 0, isHull = !!it.u.hull;
+    const afford = !locked && canAfford(it.cost), isGoal = it === goal && afford;
+    const hover = !locked && pointIn(G.mouse, x, y, w, h);
+    if (!locked && y >= top - 4 && y + h <= bottom + 4) G.buttons.push({ x, y, w, h, on: () => buy(it) });
+    rr(x, y, w, h, 10);
+    // hierarchy: the next buy is filled and bold; other affordable cards get a quiet green edge; the rest stay neutral
+    ctx.fillStyle = locked ? 'rgba(255,255,255,0.02)' : isGoal ? (hover ? 'rgba(91,227,138,0.26)' : 'rgba(91,227,138,0.17)')
+      : afford ? (hover ? 'rgba(91,227,138,0.14)' : 'rgba(91,227,138,0.06)')
+      : isHull ? 'rgba(255,215,94,0.08)' : hover ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.04)';
+    ctx.fill();
+    ctx.strokeStyle = isGoal ? '#5be38a' : isHull ? '#ffd75e' : afford ? 'rgba(91,227,138,0.45)' : locked ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.14)';
+    ctx.lineWidth = isGoal || isHull ? 2 : 1; ctx.stroke();
+    text(it.name, x + 12, y + 22, { size: 16, weight: 700, color: locked ? 'rgba(232,236,246,0.55)' : isHull ? '#ffd75e' : '#e8ecf6' });
+    // status word on the right, so "can buy" never relies on colour alone
+    const tag = isHull ? 'NEW SHIP' : isGoal ? 'BUY NEXT' : afford ? 'CAN BUY' : '';
+    if (tag) text(tag, x + w - 12, y + 20, { size: 11, weight: 800, align: 'right', color: isHull ? '#ffd75e' : isGoal ? '#5be38a' : 'rgba(143,240,176,0.85)' });
+    if (locked) {
+      text(it.desc, x + 12, y + 42, { size: 12, color: 'rgba(232,236,246,0.55)' });
+      text(`Locked: needs the ${HULLS[it.locked].name} hull`, x + 12, y + 64, { size: 12, weight: 600, color: 'rgba(255,215,94,0.8)' });
+      return;
+    }
+    text(it.desc, x + 12, y + 42, { size: 12, color: 'rgba(232,236,246,0.7)' });
+    // cost chips; if they'd overflow the card, drop the names and use the same diamond icons as the top bar
+    const labels = Object.keys(it.cost).map(k => { const need = it.cost[k], ok = S.res[k] >= need; return { k, ok, num: ok ? `${need}` : `${Math.floor(S.res[k])}/${need}` }; });
+    font(12, 600);
+    const full = labels.reduce((a, l) => a + ctx.measureText(`${RES[l.k].name} ${l.num}`).width + 20, 0) <= w - 20;
+    let cx = x + 12;
+    for (const l of labels) {
+      const label = full ? `${RES[l.k].name} ${l.num}` : l.num, icon = full ? 0 : 12;
+      const fs = full ? 12 : 11, pad = full ? 14 : 10;
+      font(fs, 600);
+      const tw = ctx.measureText(label).width + icon;
+      rr(cx, y + 50, tw + pad, 18, 9);
+      ctx.fillStyle = l.ok ? 'rgba(91,227,138,0.18)' : 'rgba(255,122,106,0.14)'; ctx.fill();
+      if (!full) { ctx.fillStyle = RES[l.k].color; ctx.beginPath(); const dx = cx + 10, dy = y + 59; ctx.moveTo(dx, dy - 5); ctx.lineTo(dx + 5, dy); ctx.lineTo(dx, dy + 5); ctx.lineTo(dx - 5, dy); ctx.closePath(); ctx.fill(); }
+      text(label, cx + pad / 2 + icon, y + 63, { size: fs, weight: 600, color: l.ok ? '#8ff0b0' : '#ff9a8c' });
+      cx += tw + pad + (full ? 6 : 4);
+    }
+  });
+  ctx.restore();
+  // scroll cues: fade at the edges and a thin scrollbar when the list overflows
+  if (maxScroll > 0) {
+    if (G.panelScroll > 0) { const g = ctx.createLinearGradient(0, top - 4, 0, top + 24); g.addColorStop(0, 'rgba(11,14,28,0.95)'); g.addColorStop(1, 'rgba(11,14,28,0)'); ctx.fillStyle = g; ctx.fillRect(px + 1, top - 4, 319, 28); }
+    if (G.panelScroll < maxScroll) { const g = ctx.createLinearGradient(0, bottom - 40, 0, bottom); g.addColorStop(0, 'rgba(11,14,28,0)'); g.addColorStop(1, 'rgba(11,14,28,0.95)'); ctx.fillStyle = g; ctx.fillRect(px + 1, bottom - 40, 319, 48); text('scroll for more', px + 160, TUNING.H - 12, { size: 12, align: 'center', color: 'rgba(232,236,246,0.65)' }); }
+    const trackH = bottom - top, barH = Math.max(40, trackH * trackH / (trackH + maxScroll));
+    rr(px + 312, top + (trackH - barH) * (G.panelScroll / maxScroll), 4, barH, 2); ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fill();
+  }
+}
+
+// =====================================================================
+// Prestige: Sector Jump, Guild Charters, perk tree, contracts
+// The run (ships, upgrades, ore) resets on a jump; S.meta (charters, perks, sector) is kept forever.
+// =====================================================================
+const CHARTER = '#7fe0ff';   // prestige accent: charters, the jump, perks
+const ORE_VALUE = { iron: 1, ice: 1, copper: 1.5, crystal: 2 };
+const PRESTIGE = { valueDiv: 16, leftoverDiv: 30, speedTargetMin: 35, speedPerMin: 1 / 4, firstJump: 3 };
+const perk = id => S.meta.perks[id] || 0;
+const PERK_BRANCHES = ['Mining', 'Fleet', 'Systems'];
+const PERKS = [
+  { id: 'claims', branch: 0, name: 'Rich Claims', max: 3, cost: [4, 6, 10], desc: l => `Every rock gives +15% ore per level. Now +${15 * l}%.` },
+  { id: 'precision', branch: 0, name: 'Precision Cutting', max: 2, cost: [2, 5], req: 'claims', desc: () => 'Weak spots deal 30% more damage and drop 30% more ore per level.' },
+  { id: 'magnet', branch: 0, name: 'Treasure Magnet', max: 2, cost: [4, 6], req: 'precision', desc: () => 'Treasure asteroids show up about 40% more often per level.' },
+  { id: 'salvage', branch: 0, name: 'Salvage Rig', max: 1, cost: [6], req: 'magnet', desc: () => 'Every rock also drops 15% extra of a random other ore.' },
+  { id: 'headstart', branch: 1, name: 'Head Start', max: 3, cost: [2, 5, 9], desc: l => `Start each run with ore in the hold. Level ${Math.max(1, l)}: ${headStartText(Math.max(1, l))}.` },
+  { id: 'lance', branch: 1, name: 'Spare Lance', max: 1, cost: [2], req: 'headstart', desc: () => 'Start every run with the Thermal Lance fitted.' },
+  { id: 'shipwright', branch: 1, name: 'Guild Shipwright', max: 2, cost: [5, 9], req: 'lance', desc: () => 'New ships cost 15% less per level.' },
+  { id: 'drone', branch: 1, name: 'Drone Pilot', max: 1, cost: [8], req: 'shipwright', desc: () => 'One extra mining drone on every hull, from the very first rock.' },
+  { id: 'cool', branch: 2, name: 'Bigger Blast', max: 2, cost: [2, 5], desc: () => 'Overdrive blasts hit 25% harder per level.' },
+  { id: 'autovent', branch: 2, name: 'Auto-Overdrive', max: 1, cost: [5], req: 'cool', desc: () => 'Fires Overdrive by itself when it\'s full and the rock is worth it.' },
+  { id: 'thrust', branch: 2, name: 'Jump Engines', max: 1, cost: [5], req: 'autovent', desc: () => 'Start each run with Thrusters Mk II already fitted.' },
+];
+const HEAD_START = [null, { iron: 60, ice: 60 }, { iron: 150, ice: 150, copper: 40 }, { iron: 300, ice: 300, copper: 120 }];
+const headStartText = l => Object.entries(HEAD_START[l]).map(([k, v]) => `${v} ${RES[k].name.toLowerCase()}`).join(', ');
+const droneCount = () => lvl('dronebay') + perk('drone');
+
+function newRun() { return { time: 0, value: 0, treasures: 0, crystals: 0, rich: 0, weak: 0, bestCombo: 0, hullAt: {}, droneBought: false, contracts: [] }; }
+function applyStartPerks() {
+  const hs = HEAD_START[perk('headstart')];
+  if (hs) for (const k in hs) S.res[k] += hs[k];
+  if (perk('lance') && !S.tools.includes('lance')) { S.tools.push('lance'); S.up.lance = 1; }
+  if (perk('thrust')) S.up.thruster = Math.max(lvl('thruster'), perk('thrust'));
+}
+
+// ---- Charters: diminishing returns on ore, a smaller cut of leftovers, a speed bonus, a first-jump bonus
+const canJump = () => hullTier() >= HULLS.length - 1;
+// Payout locks in the moment you buy the final hull (S.run.locked), so lingering doesn't inflate it.
+function chartersCalc() {
+  const left = Object.keys(S.res).reduce((a, k) => a + S.res[k] * ORE_VALUE[k], 0);
+  const min = S.run.time / 60, target = speedTarget();
+  const ore = Math.floor(Math.sqrt(S.run.value / (1 + 0.15 * perk('claims'))) / PRESTIGE.valueDiv);   // perks don't snowball the payout
+  const leftover = Math.floor(Math.sqrt(left) / PRESTIGE.leftoverDiv);
+  const speed = S.run.legacy || S.run.time < 120 ? 0 : Math.max(0, Math.floor((target - min) * PRESTIGE.speedPerMin));
+  const first = S.meta.jumps === 0 ? PRESTIGE.firstJump : 0;
+  return { ore, leftover, speed, first, total: ore + leftover + speed + first, min, target };
+}
+const speedTarget = () => Math.max(15, PRESTIGE.speedTargetMin - 4 * (S.meta.sector - 1));   // tighter each sector
+function chartersPreview() { return S.run.locked || chartersCalc(); }
+function sectorJump() {
+  const earned = chartersPreview();
+  const meta = S.meta, settings = S.settings, hints = S.hints;
+  meta.charters += earned.total; meta.totalCharters = (meta.totalCharters || 0) + earned.total;
+  meta.jumps++; meta.sector++;
+  meta.bestTime = meta.bestTime ? Math.min(meta.bestTime, S.run.time) : S.run.time;
+  S = newSave();
+  S.meta = meta; S.settings = settings; S.hints = hints;
+  applyStartPerks();
+  S.run = newRun();
+  S.run.contracts = makeContracts();
+  initRuntime();
+  G.scene = 'play';
+  G.perks = { afterJump: true, earned };
+  save();
+  sfx.buy();
+}
+
+// ---- Contracts: three optional goals per run once the first jump is done; paid in charters on completion
+const CONTRACT_POOL = [
+  { id: 'treasure', n: [2, 3], reward: 3, name: n => `Crack ${n} treasure asteroids`, prog: () => S.run.treasures },
+  { id: 'weak', n: [60, 90], reward: 2, name: n => `Hit ${n} weak spots`, prog: () => S.run.weak },
+  { id: 'combo', n: [5, 7], reward: 2, name: n => `Reach a ${n}x weak-spot combo`, prog: () => S.run.bestCombo },
+  { id: 'crystal', n: [12, 18], reward: 2, name: n => `Mine ${n} crystalline rocks`, prog: () => S.run.crystals },
+  { id: 'rich', n: [5, 8], reward: 3, name: n => `Mine ${n} rich-vein rocks`, prog: () => S.run.rich },
+  { id: 'fastlev', n: [12, 10], reward: 4, name: n => `Get the Leviathan within ${n} minutes`, timed: true,
+    prog: () => (S.run.hullAt[2] != null ? 1 : 0), fail: c => S.run.hullAt[2] == null && S.run.time > c.n * 60 || (S.run.hullAt[2] != null && S.run.hullAt[2] > c.n * 60) },
+  { id: 'nodrone', n: [1], reward: 4, name: () => 'Reach the Colossus without buying drones', prog: () => (S.run.hullAt[3] != null ? 1 : 0), fail: () => S.run.droneBought, single: true },
+];
+function makeContracts() {
+  if (S.meta.jumps < 1) return [];
+  const pool = CONTRACT_POOL.slice().sort(() => Math.random() - 0.5).slice(0, 3);
+  return pool.map(p => ({ id: p.id, n: p.n[Math.floor(Math.random() * p.n.length)], reward: p.reward, done: false, failed: false }));
+}
+const contractDef = c => CONTRACT_POOL.find(p => p.id === c.id);
+const contractGoal = c => (contractDef(c).timed || contractDef(c).single ? 1 : c.n);
+function checkContracts() {
+  for (const c of S.run.contracts) {
+    if (c.done || c.failed) continue;
+    const d = contractDef(c);
+    if (d.fail && d.fail(c)) { c.failed = true; continue; }
+    if (d.prog() >= contractGoal(c)) {
+      c.done = true; S.meta.charters += c.reward; S.meta.totalCharters = (S.meta.totalCharters || 0) + c.reward;
+      popup(SHIP.x, SHIP.y - 260, `CONTRACT DONE: +${c.reward} CHARTERS`, CHARTER, 22, 2.4);
+      sfx.buy(); save();
+    }
+  }
+}
+
+// ---- Drawing helpers
+function charterIcon(x, y, r = 7) {
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); }
+  ctx.closePath(); ctx.fillStyle = CHARTER; ctx.fill();
+  ctx.fillStyle = '#0b2530'; ctx.beginPath(); ctx.arc(x, y, r * 0.38, 0, 6.283); ctx.fill();
+}
+function wrapText(str, x, y, maxW, lh, o) {
+  font(o.size || 12, o.weight || 400);
+  const lines = [''];
+  for (const wd of str.split(' ')) { const t = lines[lines.length - 1] ? lines[lines.length - 1] + ' ' + wd : wd; if (ctx.measureText(t).width > maxW) lines.push(wd); else lines[lines.length - 1] = t; }
+  lines.forEach((ln, i) => text(ln, x, y + i * lh, o));
+  return lines.length;
+}
+const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+// ---- The jump card at the top of the upgrade panel (only with the final hull)
+function drawJumpCard(x, y, w, h) {
+  const hover = pointIn(G.mouse, x, y, w, h), c = chartersPreview();
+  rr(x, y, w, h, 10); ctx.fillStyle = hover ? 'rgba(127,224,255,0.24)' : 'rgba(127,224,255,0.13)'; ctx.fill();
+  ctx.strokeStyle = CHARTER; ctx.lineWidth = 2; ctx.stroke();
+  text(`Sector Jump`, x + 12, y + 22, { size: 16, weight: 700, color: CHARTER });
+  text('PRESTIGE', x + w - 12, y + 20, { size: 11, weight: 800, align: 'right', color: CHARTER });
+  text(`Retire the fleet, jump to Sector ${S.meta.sector + 1}.`, x + 12, y + 42, { size: 12, color: 'rgba(232,236,246,0.75)' });
+  charterIcon(x + 19, y + 59, 6);
+  text(`+${c.total} Guild Charters now`, x + 32, y + 64, { size: 12, weight: 700, color: CHARTER });
+  G.buttons.push({ x, y, w, h, on: () => { G.jumpConfirm = true; sfx.click(); } });
+}
+
+// ---- Jump confirmation: what you earn, keep and lose
+function drawJumpConfirm() {
+  G.buttons = [];
+  ctx.fillStyle = 'rgba(5,6,12,0.85)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  const w = 560, h = 520, x = (TUNING.W - w) / 2, y = 150, c = chartersPreview();
+  rr(x, y, w, h, 14); ctx.fillStyle = '#0e1122'; ctx.fill(); ctx.strokeStyle = CHARTER; ctx.lineWidth = 1.5; ctx.stroke();
+  text(`Jump to Sector ${S.meta.sector + 1}?`, x + 24, y + 44, { size: 26, weight: 800 });
+  text(`Payout locked in when you got the Colossus. Staying longer won't change it.`, x + 24, y + 70, { size: 14, color: 'rgba(232,236,246,0.7)' });
+  const rows = [['Ore mined this run', c.ore], ['Leftover ore in the hold', c.leftover], [`Speed bonus (Colossus under ${c.target} min, you: ${fmtTime(c.min * 60)})`, c.speed]];
+  if (c.first) rows.push(['First jump bonus', c.first]);
+  rows.forEach(([k, v], i) => {
+    const ry = y + 108 + i * 28;
+    text(k, x + 24, ry, { size: 14, color: '#e8ecf6' });
+    text(`+${v}`, x + w - 24, ry, { size: 14, weight: 700, align: 'right', color: v > 0 ? CHARTER : 'rgba(232,236,246,0.55)' });
+  });
+  const ty = y + 108 + rows.length * 28 + 8;
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(x + 24, ty - 16, w - 48, 1);
+  charterIcon(x + 33, ty + 6, 8);
+  text('Guild Charters earned', x + 48, ty + 12, { size: 16, weight: 700 });
+  text(`+${c.total}`, x + w - 24, ty + 12, { size: 20, weight: 800, align: 'right', color: CHARTER });
+  const ky = ty + 52;
+  text('YOU KEEP', x + 24, ky, { size: 11, weight: 700, color: '#5be38a' });
+  ['Guild Charters', 'Perks you\'ve bought', 'Settings'].forEach((t, i) => text(`✓  ${t}`, x + 24, ky + 22 + i * 20, { size: 14, color: '#e8ecf6' }));
+  text('YOU LEAVE BEHIND', x + w / 2 + 10, ky, { size: 11, weight: 700, color: '#ff9a8c' });
+  ['Your ships and upgrades', 'Tools and scanners', 'All ore in the hold'].forEach((t, i) => text(`✕  ${t}`, x + w / 2 + 10, ky + 22 + i * 20, { size: 14, color: '#e8ecf6' }));
+  text(S.meta.jumps === 0 ? 'Your next runs start faster, and contracts unlock after this jump.' : 'Perks make every run faster than the last.', x + 24, ky + 100, { size: 12, color: 'rgba(232,236,246,0.65)' });
+  button(x + w - 24 - 200, y + h - 64, 200, 44, { label: `Jump  ·  +${c.total} charters`, size: 14, active: true, border: CHARTER, on: sectorJump });
+  button(x + 24, y + h - 64, 120, 44, { label: 'Not yet', on: () => { G.jumpConfirm = false; } });
+}
+
+// ---- Perk tree: three branches, each perk needs the one above it
+function drawPerks() {
+  G.buttons = [];
+  ctx.fillStyle = 'rgba(5,6,12,0.94)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
+  const P = G.perks;
+  text('Guild perks', 60, 78, { size: 32, weight: 800 });
+  text(P.afterJump ? `Welcome to Sector ${S.meta.sector}. You earned ${P.earned.total} charters on the jump.` : 'Permanent upgrades. They carry over every Sector Jump.', 60, 106, { size: 14, color: 'rgba(232,236,246,0.75)' });
+  charterIcon(TUNING.W - 230, 72, 10);
+  text(`${S.meta.charters}`, TUNING.W - 212, 80, { size: 28, weight: 800, color: CHARTER });
+  text('charters to spend', TUNING.W - 212 + 16 + String(S.meta.charters).length * 16, 79, { size: 14, color: 'rgba(232,236,246,0.7)' });
+  const colW = 330, gap = 30, x0 = (TUNING.W - (3 * colW + 2 * gap)) / 2, cardH = 112, step = 142, y0 = 170;
+  PERK_BRANCHES.forEach((b, bi) => {
+    const bx = x0 + bi * (colW + gap);
+    text(b.toUpperCase(), bx, y0 - 16, { size: 12, weight: 800, color: 'rgba(232,236,246,0.65)' });
+    PERKS.filter(p => p.branch === bi).forEach((p, i) => {
+      const y = y0 + i * step, l = perk(p.id), maxed = l >= p.max;
+      const unlocked = !p.req || perk(p.req) > 0, cost = maxed ? 0 : p.cost[l], afford = unlocked && !maxed && S.meta.charters >= cost;
+      if (i > 0) { ctx.fillStyle = unlocked ? 'rgba(127,224,255,0.5)' : 'rgba(255,255,255,0.12)'; ctx.fillRect(bx + 28, y - (step - cardH), 2, step - cardH); }
+      rr(bx, y, colW, cardH, 10);
+      ctx.fillStyle = l > 0 ? 'rgba(127,224,255,0.1)' : 'rgba(255,255,255,0.04)'; ctx.fill();
+      ctx.strokeStyle = afford ? CHARTER : l > 0 ? 'rgba(127,224,255,0.45)' : 'rgba(255,255,255,0.14)'; ctx.lineWidth = afford ? 2 : 1; ctx.stroke();
+      text(p.name, bx + 16, y + 26, { size: 16, weight: 700, color: unlocked ? '#e8ecf6' : 'rgba(232,236,246,0.55)' });
+      for (let k = 0; k < p.max; k++) { ctx.fillStyle = k < l ? CHARTER : 'rgba(255,255,255,0.16)'; ctx.beginPath(); ctx.arc(bx + colW - 20 - (p.max - 1 - k) * 14, y + 21, 4.5, 0, 6.283); ctx.fill(); }
+      wrapText(p.desc(l), bx + 16, y + 48, colW - 32, 17, { size: 12, color: unlocked ? 'rgba(232,236,246,0.75)' : 'rgba(232,236,246,0.55)' });
+      if (maxed) text('MAXED', bx + colW - 16, y + cardH - 16, { size: 11, weight: 800, align: 'right', color: CHARTER });
+      else if (!unlocked) text(`Needs ${PERKS.find(q => q.id === p.req).name}`, bx + 16, y + cardH - 16, { size: 12, weight: 600, color: 'rgba(255,215,94,0.8)' });
+      else {
+        const bw = 112;
+        button(bx + colW - bw - 12, y + cardH - 42, bw, 32, { label: `Buy · ${cost}`, size: 14, active: afford, disabled: !afford, border: afford ? CHARTER : undefined,
+          on: () => { S.meta.charters -= cost; S.meta.perks[p.id] = l + 1; if (p.id === 'lance' || p.id === 'thrust') applyStartPerks(); sfx.buy(); save(); } });
+        if (!afford) text(`need ${cost - S.meta.charters} more`, bx + 16, y + cardH - 16, { size: 12, color: 'rgba(232,236,246,0.6)' });
+      }
+    });
+  });
+  const label = P.afterJump ? `Start Sector ${S.meta.sector}` : 'Close  [Esc]';
+  button(TUNING.W / 2 - 120, TUNING.H - 84, 240, 48, { label, size: 16, active: true, on: () => { G.perks = null; } });
+}
+
+// ---- Contracts tab in the right panel
+function drawContracts(px) {
+  const list = S.run.contracts;
+  list.forEach((c, i) => {
+    const x = px + 12, y = 104 + i * 104, w = 296, h = 92, d = contractDef(c), goal = contractGoal(c), prog = Math.min(goal, d.prog());
+    rr(x, y, w, h, 10);
+    ctx.fillStyle = c.done ? 'rgba(127,224,255,0.12)' : 'rgba(255,255,255,0.04)'; ctx.fill();
+    ctx.strokeStyle = c.done ? CHARTER : c.failed ? 'rgba(255,122,106,0.5)' : 'rgba(255,255,255,0.14)'; ctx.lineWidth = c.done ? 2 : 1; ctx.stroke();
+    wrapText(d.name(c.n), x + 12, y + 24, w - 90, 18, { size: 14, weight: 700, color: c.failed ? 'rgba(232,236,246,0.55)' : '#e8ecf6' });
+    charterIcon(x + w - 46, y + 19, 6);
+    text(`+${c.reward}`, x + w - 12, y + 24, { size: 14, weight: 800, align: 'right', color: CHARTER });
+    const tag = c.done ? 'DONE: PAID' : c.failed ? 'FAILED' : d.timed ? `${fmtTime(Math.max(0, c.n * 60 - S.run.time))} left` : d.single ? 'In progress' : `${Math.floor(prog)} / ${goal}`;
+    text(tag, x + 12, y + h - 14, { size: 12, weight: 700, color: c.done ? CHARTER : c.failed ? '#ff9a8c' : 'rgba(232,236,246,0.75)' });
+    if (!d.timed && !d.single && !c.failed) {
+      rr(x + 120, y + h - 22, w - 132, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
+      rr(x + 120, y + h - 22, Math.max(6, (w - 132) * prog / goal), 8, 4); ctx.fillStyle = CHARTER; ctx.fill();
+    }
+  });
+  text('Contracts pay Guild Charters the moment', px + 16, 104 + list.length * 104 + 14, { size: 12, color: 'rgba(232,236,246,0.65)' });
+  text('you finish them. New ones every jump.', px + 16, 104 + list.length * 104 + 32, { size: 12, color: 'rgba(232,236,246,0.65)' });
+}
+
+// =====================================================================
+// Tutorial: a short spotlight tour on the first run. Teaches by doing where it can (click a weak spot),
+// freezes the action while it explains the panels, is always skippable, and replays from the pause screen.
+// =====================================================================
+// Lessons: the first two run at the start; the rest appear the first time each thing matters.
+// "Replay tutorial" on the pause screen walks through all of them in order.
+const TUT = [
+  { id: 'mines', live: true, rect: () => astRect(), title: 'Your ship mines on its own',
+    body: 'Your turrets cut the asteroid above you automatically. When it breaks, its ore is yours.' },
+  { id: 'weak', live: true, rect: () => astRect(), title: 'Click the weak spots',
+    body: 'Glowing spots pop up on the rock. Click one now: it deals big bonus damage and drops extra ore.', wait: 'Click a weak spot, or press Next' },
+  { id: 'ore', rect: () => ({ x: 0, y: 0, w: 570, h: 52 }), title: 'Your ore', when: () => S.res.iron >= 8,
+    body: 'Every rock type gives a different ore. New ores unlock as you discover new kinds of rock.' },
+  { id: 'upgrades', rect: () => ({ x: TUNING.PLAY_W, y: 53, w: 320, h: TUNING.H - 53 }), title: 'Spend ore on upgrades', when: () => G.avail.some(it => !it.locked && canAfford(it.cost)),
+    body: 'Click a card to buy it. Each card shows exactly what changes, like x1.50 → x1.75. BUY NEXT marks the best pick.' },
+  { id: 'tools', rect: () => { const r = rectToScreen(shipHotspots().tool); return { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 16 }; }, title: 'Swap tools',
+    when: () => S.tools.length > 1 && G.phase === 'mining' && G.ast && toolMult(bestOwnedTool(G.ast.type), G.ast.type) > toolMult(S.tool, G.ast.type),
+    body: 'Click your turrets or press 1-4. Each tool is FAST on some rocks and SLOW on others, so match it to the rock.' },
+  { id: 'speed', rect: () => ({ x: 964, y: 4, w: 232, h: 46 }), title: 'Mining speed', when: () => Object.keys(S.up).some(k => S.up[k] > 0) && S.hints.tutSeen.upgrades,
+    body: 'Goes up every time you upgrade. The line under it tells you how well your current tool suits this rock.' },
+  { id: 'overdrive', rect: () => ({ x: 650, y: 688, w: 224, h: 128 }), title: 'Overdrive', when: () => G.heat >= TUNING.heat.max && G.phase === 'mining',
+    body: 'Mining charges Overdrive. When the bar is full, press Space or click the button to blast a big chunk off the rock for extra ore.' },
+  { id: 'plan', rect: () => ({ x: 8, y: 134, w: 212, h: 160 + previewCount() * 58 + 40 }), title: 'Plan ahead', when: () => S.mined >= 6,
+    body: 'See the next rocks and the best tool for each. Your ship card shows how far every upgrade can go on this hull.' },
+  { id: 'final', rect: null, title: 'The long game', when: () => hullTier() >= 1,
+    body: 'Each new ship mines much faster. Reach the Colossus to unlock the Sector Jump: trade your fleet for Guild Charters and permanent perks.', last: true },
+];
+
+function rrPath(x, y, w, h, r) {   // rounded rect added to the current path (no beginPath), for cut-outs
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+}
+function astRect() { const r = (G.ast ? astScale(G.ast) : 110) * G.zoom + 24, c = toScreen(AST.x, AST.y); return { x: c.x - r, y: c.y - r, w: r * 2, h: r * 2, round: true }; }
+// full = the whole tour in order (replay); otherwise just the intro, then lessons appear as things come up
+function startTutorial(full = false) {
+  S.hints.tutSeen = S.hints.tutSeen || {};
+  if (!full) { S.hints.tutDone = false; S.hints.tutSeen = {}; }
+  G.tut = { step: 0, t: 0, full }; G.picker = null; G.paused = false;
+}
+function checkLessons(dt) {
+  if (S.hints.tutDone || G.tut || G.scene !== 'play') return;
+  G.tutCool = (G.tutCool || 0) - dt;
+  if (G.tutCool > 0 || (G.ast && G.ast.type === 'treasure')) return;
+  const seen = S.hints.tutSeen || (S.hints.tutSeen = {});
+  if (!seen.mines) return;   // no intro on this save (an older player): stay quiet
+  const i = TUT.findIndex(l => l.when && !seen[l.id] && l.when());
+  if (i >= 0) { G.tut = { step: i, t: 0, single: true }; G.picker = null; sfx.click(); }
+  else if (TUT.every(l => seen[l.id])) { S.hints.tutDone = true; save(); }
+}
+function tutNext() {
+  if (!G.tut) return;
+  sfx.click();
+  const seen = S.hints.tutSeen || (S.hints.tutSeen = {});
+  seen[TUT[G.tut.step].id] = true;
+  if (G.tut.single) { G.tut = null; G.tutCool = 8; save(); return; }        // one contextual lesson done
+  if (!G.tut.full && G.tut.step >= 1) { G.tut = null; G.tutCool = 6; save(); return; }   // intro done; the rest come in context
+  if (G.tut.step >= TUT.length - 1) return endTutorial();
+  G.tut.step++; G.tut.t = 0;
+}
+function endTutorial() { G.tut = null; S.hints.tutDone = true; save(); }
+const tutLive = () => !G.tut || !!TUT[G.tut.step].live;
+function drawTutorial() {
+  if (!G.tut) return;
+  G.tut.t += 1 / 60;
+  const st = TUT[G.tut.step], r = st.rect ? st.rect() : null, k = Math.min(1, G.tut.t / 0.2);   // 200 ms fade-in
+  G.tutRect = r;
+  // dim everything except the spotlight
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, TUNING.W, TUNING.H);
+  if (r) { if (r.round) { ctx.moveTo(r.x + r.w, r.y + r.h / 2); ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, 6.283, true); } else rrPath(r.x, r.y, r.w, r.h, 10); }
+  ctx.fillStyle = `rgba(4,5,12,${0.68 * k})`; ctx.fill('evenodd');
+  if (r) {
+    ctx.strokeStyle = `rgba(255,226,122,${0.6 + 0.4 * Math.sin(G.time * 4)})`; ctx.lineWidth = 2;
+    ctx.beginPath(); if (r.round) ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, 6.283); else rr(r.x, r.y, r.w, r.h, 10); ctx.stroke();
+  }
+  ctx.restore();
+  // the card: below the spotlight if there's room, else above, else beside; always on screen
+  const w = 360, h = 156;
+  let x, y;
+  if (!r) { x = (TUNING.W - w) / 2; y = (TUNING.H - h) / 2; }
+  else if (r.y + r.h + 16 + h < TUNING.H - 8) { x = r.x + r.w / 2 - w / 2; y = r.y + r.h + 16; }
+  else if (r.y - 16 - h > 60) { x = r.x + r.w / 2 - w / 2; y = r.y - 16 - h; }
+  else { x = r.x > TUNING.W / 2 ? r.x - w - 16 : r.x + r.w + 16; y = r.y + r.h / 2 - h / 2; }
+  x = clamp(x, 8, TUNING.W - w - 8); y = clamp(y, 60, TUNING.H - h - 8);
+  ctx.globalAlpha = k;
+  rr(x, y, w, h, 12); ctx.fillStyle = 'rgba(14,17,34,0.98)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,226,122,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
+  if (!G.tut.single) text(G.tut.full ? `${G.tut.step + 1} / ${TUT.length}` : `${G.tut.step + 1} / 2`, x + w - 16, y + 26, { size: 12, align: 'right', color: 'rgba(232,236,246,0.6)' });
+  else text('TIP', x + w - 16, y + 26, { size: 11, weight: 800, align: 'right', color: 'rgba(255,226,122,0.8)' });
+  text(st.title, x + 16, y + 28, { size: 18, weight: 700, color: '#ffe9a8' });
+  // wrap the body to the card (about 50 characters a line)
+  font(14, 400);
+  const words = st.body.split(' '), lines = [''];
+  for (const wd of words) { const t = lines[lines.length - 1] ? lines[lines.length - 1] + ' ' + wd : wd; if (ctx.measureText(t).width > w - 32) lines.push(wd); else lines[lines.length - 1] = t; }
+  lines.forEach((ln, i) => text(ln, x + 16, y + 54 + i * 20, { size: 14, color: '#e8ecf6' }));
+  if (st.wait) text(st.wait, x + 16, y + 54 + lines.length * 20 + 2, { size: 12, weight: 600, color: 'rgba(255,226,122,0.85)' });
+  ctx.globalAlpha = 1;
+  G.tutButtons = [];
+  const lbl = G.tut.single ? 'Got it' : st.last ? 'Start mining' : 'Next  →', bw = st.last && !G.tut.single ? 140 : 96;
+  button(x + w - bw - 12, y + h - 48, bw, 36, { label: lbl, active: true, on: tutNext });
+  G.tutButtons.push(G.buttons.pop());
+  if (!st.last || G.tut.single) {
+    const sx = x + 12;
+    button(sx, y + h - 48, G.tut.full ? 88 : 104, 36, { label: G.tut.full ? 'Skip tour' : 'Skip all tips', on: () => { sfx.click(); endTutorial(); } });
+    G.tutButtons.push(G.buttons.pop());
+  }
+}
+
+// =====================================================================
+// 12. Input
+// =====================================================================
+function toVirtual(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left - view.ox) / view.scale, y: (e.clientY - r.top - view.oy) / view.scale };
+}
+canvas.addEventListener('pointermove', e => {
+  G.mouse = toVirtual(e);
+  if (G.drag) {
+    const dy = G.mouse.y - G.drag.y0;
+    if (Math.abs(dy) > 8) G.drag.moved = true;
+    if (G.drag.moved) G.panelScroll = clamp(G.drag.s0 - dy, 0, G.panelMax || 0);
+  }
+});
+canvas.addEventListener('wheel', e => {
+  const p = toVirtual(e);
+  if (G.scene === 'play' && p.x > TUNING.PLAY_W && G.panelMax > 0) { e.preventDefault(); G.panelScroll = clamp((G.panelScroll || 0) + e.deltaY, 0, G.panelMax); }
+}, { passive: false });
+function clickButtons(p) {
+  for (let i = G.buttons.length - 1; i >= 0; i--) {   // last drawn = on top
+    const b = G.buttons[i];
+    if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return true; }
+  }
+  return false;
+}
+canvas.addEventListener('pointerup', () => {
+  if (!G.drag) return;
+  const d = G.drag; G.drag = null;
+  if (!d.moved) clickButtons(d.p);
+});
+canvas.addEventListener('pointercancel', () => { G.drag = null; });
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  SFX.unlock();
+  const p = toVirtual(e);
+  G.mouse = p;
+  if (G.scene === 'title') { G.scene = 'play'; sfx.click(); if (!S.hints.tutDone && S.mined === 0) startTutorial(); return; }
+  if (G.paused || G.perks || G.jumpConfirm) {
+    for (let i = G.buttons.length - 1; i >= 0; i--) { const b = G.buttons[i]; if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; } }
+    return;   // clicks outside the buttons do nothing, so a stray click can't resume mid-thought
+  }
+  if (G.tut) {
+    for (const b of G.tutButtons || []) if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; }
+    const r = G.tutRect;
+    const inside = r && (r.round ? Math.hypot(p.x - (r.x + r.w / 2), p.y - (r.y + r.h / 2)) <= r.w / 2 : pointIn(p, r.x, r.y, r.w, r.h));
+    if (!inside) return;
+  }
+  // touch: a drag on the upgrade panel scrolls it; a tap (no drag) still buys, on release
+  if (e.pointerType !== 'mouse' && p.x > TUNING.PLAY_W && p.y > 96 && G.panelMax > 0) {
+    G.drag = { y0: p.y, s0: G.panelScroll || 0, moved: false, p };
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    return;
+  }
+  if (clickButtons(p)) return;
+  G.picker = null;
+  if (G.phase === 'mining' && G.ast && p.x < TUNING.PLAY_W) {
+    const wp = toWorld(p.x, p.y);
+    for (const w of G.weak) {
+      if (Math.hypot(wp.x - (AST.x + w.ox), wp.y - (AST.y + w.oy)) <= TUNING.weak.clickRadius / G.zoom) { hitWeak(w); return; }
+    }
+    if (Math.hypot(wp.x - AST.x, wp.y - AST.y) <= astScale(G.ast) * 0.95) tapAsteroid(wp.x, wp.y);
+  }
+});
+window.addEventListener('keydown', e => {
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  SFX.unlock();
+  if (G.scene === 'title') { if (e.code === 'Space' || e.code === 'Enter') { G.scene = 'play'; if (!S.hints.tutDone && S.mined === 0) startTutorial(); } return; }
+  if (G.tut && !G.paused) {
+    if (e.code === 'Enter' || e.code === 'ArrowRight') { tutNext(); return; }
+    if (e.code === 'Escape') { endTutorial(); return; }
+  }
+  if (e.code === 'Escape' && G.perks) { G.perks = null; return; }
+  if (e.code === 'Escape' && G.jumpConfirm) { G.jumpConfirm = false; return; }
+  if (G.perks || G.jumpConfirm) return;
+  if (e.code === 'Escape' && G.picker) { G.picker = null; return; }
+  if (e.code === 'KeyP' || e.code === 'Escape') { G.paused = !G.paused; return; }
+  if (e.code === 'Backquote') { G.debug = !G.debug; return; }
+  if (e.code === 'KeyM') { S.settings.sound = !S.settings.sound; save(); return; }
+  if (G.paused) return;
+  if (e.code === 'Digit1') setTool('drill');
+  if (e.code === 'Digit2') setTool('lance');
+  if (e.code === 'Digit3') setTool('laser');
+  if (e.code === 'Digit4') setTool('sonic');
+  if (e.code === 'Space') vent();
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden && G.scene === 'play') G.paused = true; });
+window.addEventListener('blur', () => { if (G.scene === 'play') G.paused = true; });
+
+// =====================================================================
+// 13. Boot and fixed-timestep loop
+// =====================================================================
+const STEP = 1 / 60;
+let acc = 0, last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.25);
+  last = now;
+  if (dt > 0) G.fps += (1 / dt - G.fps) * 0.05;
+  acc += dt;
+  while (acc >= STEP) { update(STEP); acc -= STEP; }
+  render();
+  requestAnimationFrame(frame);
+}
+function start(d) {
+  // If browser storage is unavailable, fall back to the page's own snapshot across republishes
+  if (!loaded && d && d.v === 1) { S = Object.assign(newSave(), d); hadSave = S.mined > 0; }
+  initRuntime();
+  window.claude?.hot?.snapshot?.(() => S);
+  requestAnimationFrame(frame);
+}
+if (window.claude?.hot?.ready) window.claude.hot.ready(start);
+else start(window.claude?.hot?.data ?? {});
+</script>
+</body>
+</html>

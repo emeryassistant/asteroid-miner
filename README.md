@@ -6,6 +6,15 @@ It fits any window: desktop, a narrow side panel, or a phone either way up.
 
 **Play:** https://emeryassistant.github.io/asteroid-miner/ (or open `index.html` in any modern browser)
 
+## All versions
+| Version | Play | File |
+|---|---|---|
+| 3. 3D ships and rocks (current) | https://emeryassistant.github.io/asteroid-miner/ | `index.html` |
+| 2. Painted 2D, last one before 3D | https://emeryassistant.github.io/asteroid-miner/v2/ | `v2/index.html` |
+| 1. Before the big December 2026 update | https://emeryassistant.github.io/asteroid-miner/v1/ | `v1/index.html` |
+
+Each version keeps its own save, so trying an old one never touches your current progress.
+
 ## Controls
 - Click weak spots, raiders, Titan armour and falling debris
 - 1-4 or the bar at the bottom: swap tools and scanners
