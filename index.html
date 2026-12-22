@@ -968,7 +968,7 @@ function resize() {
   else { L.PH = H; const pw = Math.max(320, Math.min(320 * k, W - 880)); TUNING.PLAY_W = W - pw; L.panel = { x: W - pw, y: L.top + 1, w: pw, h: H - L.top - 1, k: pw / 320 }; }
   L.panel.cols = Math.max(1, Math.floor((L.panel.w / L.panel.k - 12) / 300));
   L.gs = Math.min(L.s, (TUNING.PLAY_W - 24) / 600);
-  const cx = TUNING.PLAY_W / 2, extra = Math.max(0, L.PH - 900), dy = L.PH < 900 ? L.PH - 900 : extra * 0.5, push = L.compact ? 26 : 0; L.ds = Math.min(L.s, TUNING.PLAY_W / 520); L.foot = L.compact ? 68 * L.ds : 68;
+  const cx = TUNING.PLAY_W / 2, extra = Math.max(0, L.PH - 900), dy = L.PH < 900 ? L.PH - 900 : extra * 0.5, push = L.compact ? 26 : 0; L.ds = Math.min(L.s, TUNING.PLAY_W / 520); L.foot = 68 * L.ds;
   CAM.cx = AST.x = SHIP.x = cx + (narrow && L.compact ? 44 : 0); CAM.cy = 460 + dy; AST.y = 320 + dy + push; SHIP.y = 705 + dy;
   L.slot = L.compact ? (narrow ? Math.min(118, (W / L.ts - 134) / 4) : 112) : W > 1500 ? 178 : 148; ORES.forEach((r, i) => { RES_POS[r] = { x: (6 + i * L.slot + (L.compact ? 17 : 24)) * L.ts, y: 28 * L.ts }; });
   if (typeof G !== 'undefined' && G) { for (const st of G.stars) { st.x = Math.random() * W; st.y = Math.random() * H; } }
@@ -1050,7 +1050,10 @@ function renderPlay() {
   withT(PW / 2 - 300 * L.gs, gy, L.gs, () => { plate(-12, -14, 624, 72, { tone: 'dark' }); drawGoal(); }, 'goal');
   drawTopBar();
   { const l = L.narrow ? Math.min(q, 1.45) : q; withT(0, L.goalB + 16 * l - 134 * l, l, drawLeftColumn, 'left'); }
-  { const d = L.ds; withT(PW - 196 * d, L.PH - 60 * d, d, drawHeatColumn, 'heat'); withT(L.compact ? 10 * d : Math.min(PW / 2 - dockW() / 2, PW - 196 - dockW() - 14), L.PH - 59 * d, d, drawDock, 'dock'); }
+  {   // bottom bar: relics, tools and scanners, Overdrive. Everything shrinks together when the row is full
+    const left = L.compact ? 10 * L.ds : S.run.relics.length ? (22 + 30 * S.run.relics.length) * q : 12, dw = dockW(), d = Math.min(L.ds, (PW - left) / (dw + 212)), mid = L.PH - L.foot / 2, hx = PW - 196 * d;
+    withT(hx, mid - 27 * d, d, drawHeatColumn, 'heat'); withT(L.compact ? left : clamp(PW / 2 - dw * d / 2, left, hx - 14 * d - dw * d), mid - 26 * d, d, drawDock, 'dock');
+  }
   drawShipUI();
   drawHint();
   withT(0, L.PH - 900 * q - (L.compact ? L.foot : 0), q, drawRelics);
@@ -1720,10 +1723,11 @@ function pickerBody(isTool, w, h) {
 
 function drawHint() {
   if (!G.hint || G.tut) return;
+  const lift = L.foot + (L.compact && S.run.relics.length ? 42 * L.s : 0);   // small screens: sit above the relics
   let q = L.s; font(16 * q, 600); let w = ctx.measureText(G.hint).width + 32 * q;
   if (w > TUNING.PLAY_W - 16) { q *= (TUNING.PLAY_W - 16) / w; w = TUNING.PLAY_W - 16; }
-  plate(SHIP.x - w / 2, L.PH - 34 * q - 14 - L.foot, w, 32 * q, { tone: 'dark' }); ctx.fillStyle = OCHRE; ctx.fillRect(SHIP.x - w / 2, L.PH - 34 * q - 14 - L.foot + 3, 4, 32 * q - 6);
-  text(G.hint, SHIP.x + 2, L.PH - 12.500 * q - 14 - L.foot, { size: 15 * q, weight: 600, align: 'center', color: '#efe7d6' });
+  plate(SHIP.x - w / 2, L.PH - 34 * q - 14 - lift, w, 32 * q, { tone: 'dark' }); ctx.fillStyle = OCHRE; ctx.fillRect(SHIP.x - w / 2, L.PH - 34 * q - 14 - lift + 3, 4, 32 * q - 6);
+  text(G.hint, SHIP.x + 2, L.PH - 12.500 * q - 14 - lift, { size: 15 * q, weight: 600, align: 'center', color: '#efe7d6' });
 }
 
 
@@ -2703,7 +2707,7 @@ function drawBossBar(a) {
   for (let i = 0; i < n; i++) bar(16 + i * (sw + 6), 32, sw, 12, clamp(a.hp / a.maxHp * n - i, 0, 1), sector().glow);
 }
 function drawRelics() {
-  const rs = S.run.relics; if (!rs.length) return; const y0 = L.compact ? 860 : 851, st = L.compact ? 34 : 30, sz = st - 3; let hit = null;
+  const rs = S.run.relics; if (!rs.length) return; const y0 = L.compact ? 860 : 900 - 34 * L.ds / L.s - 15, st = L.compact ? 34 : 30, sz = st - 3; let hit = null;
   rs.forEach((id, i) => { const r = RELICS.find(q => q.id === id), x = 14 + i * st; well(x, y0, sz, sz + 3); relicIcon(r, x + sz / 2, y0 + sz / 2 + 1.500, 19); if (pointIn(G.mouse, x, y0, sz, sz)) hit = r; });
   if (hit) tip(hit.name, [hit.desc], hit.col);
 }
