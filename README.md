@@ -16,3 +16,5 @@ It fits any window: desktop, a narrow side panel, or a phone either way up.
 
 One self-contained HTML file: no build step, no dependencies. Progress saves in your browser.
 The version from before the big December 2026 update is on the branch `saved-2026-12-22-copy`.
+
+Fonts: Barlow and Big Shoulders Stencil, SIL Open Font License 1.1.
