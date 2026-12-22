@@ -19,3 +19,5 @@ One self-contained HTML file: no build step, no dependencies. Progress saves in 
 The version from before the big December 2026 update is on the branch `saved-2026-12-22-copy`.
 
 Fonts: Barlow and Big Shoulders Stencil, SIL Open Font License 1.1.
+
+All four 3D ships, the rocks and the lighting are drawn live with WebGL2. If a computer can't run it, the game falls back to the painted 2D look (Pause > Graphics). The last version before 3D is on the `saved-before-3d` branch.

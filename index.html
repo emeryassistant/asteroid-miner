@@ -695,7 +695,7 @@ function resetGame() {
 // 9. Effects
 // =====================================================================
 function spawnParticle(p) {
-  if (G.particles.length >= TUNING.juice.maxParticles) G.particles.shift();
+  if (G.particles.length >= TUNING.juice.maxParticles * (GLX.on ? 2 : 1)) { const i = G.particles.findIndex(q => !q.big && q.kind !== 'piece'); G.particles.splice(Math.max(0, i), 1); }   // drop a spark, never a big piece
   if (p.kind === 'frag' || p.kind === 'rock') p.mat = p.fill === '#5c6272' ? 6 : p.glass ? (G.mat === 'icy' ? 7 : G.mat === 'treasure' ? 9 : 8) : GLX.MAT[G.mat] ?? 0;
   p.max = p.life; p.rot = p.rot ?? rand(0, 6.283); p.vr = p.spin ?? rand(-6, 6);
   G.particles.push(p);
@@ -728,7 +728,10 @@ function update(dt) {
   if (S.run.relicOwed > 0 && !G.tut && (G.relicWait -= dt) <= 0) { S.run.relicOwed--; G.relicWait = 1; offerRelic(); }
   if (G.twinT > 0 && (G.twinT -= dt) <= 0 && G.phase === 'mining') { G.blast = { t: 0 }; addShake(7); sfx.blast(); blastHit(0.5); }
   updateDrones(dt);
-  G.zoom += (zoomTarget() - G.zoom) * Math.min(1, dt * 1.5);
+  {   // the camera leans in as a rock is about to go, and eases back for the flight
+    const a = G.ast, deep = a && G.phase === 'mining' && a.maxHp ? clamp((1 - a.hp / a.maxHp - 0.55) / 0.45, 0, 1) : 0, push = GLX.on && S.settings.shake ? (G.phase === 'travel' ? 0.965 : 1 + 0.055 * deep * deep) : 1;
+    G.zoom += (zoomTarget() * push - G.zoom) * Math.min(1, dt * 1.7);
+  }
   if (G.hitstop > 0) G.hitstop -= dt;
   else if (G.phase === 'mining') updateMining(dt);
   else updateTravel(dt);
@@ -778,7 +781,7 @@ function updateMining(dt) {
     G.weakTimer = iv;
     spawnWeak(a);
   }
-  for (const w of G.weak) { w.t += dt; if (GLX.on && a.g3 && a.trait !== 'drifter') { const s = astScale(a), z = Math.sqrt(Math.max(0, 1 - (w.ox * w.ox + w.oy * w.oy) / (s * s))); w.ox -= a.g3.w * z * s * dt; } }   // spots travel with the turning rock
+  for (const w of G.weak) { w.t += dt; if (GLX.on && a.g3 && a.trait !== 'drifter') { const s = astScale(a), z = Math.sqrt(Math.max(0, 1 - (w.ox * w.ox + w.oy * w.oy) / (s * s))); w.ox += a.g3.w * z * s * dt; } }   // spots travel with the turning rock
   G.weak = G.weak.filter(w => w.t < w.life);
 }
 function spawnWeak(a) {
@@ -871,6 +874,7 @@ function updateTravel(dt) {
 }
 function updateFx(dt) {
   if (G.burst) G.burst.t += dt; GLX.tick(dt);
+  if (G.blast && (G.blast.t += dt) >= 0.45) G.blast = null;   // timed here, so it ends whichever renderer is drawing
   for (const p of G.particles) {
     p.life -= dt;
     if (p.z !== undefined) p.z += (p.vz || 0) * dt; if (p.big && G.phase === 'travel') p.vy += 330 * dt; if (p.big && p.size > 9 && Math.random() < dt * 4) spawnParticle({ x: p.x, y: p.y, vx: p.vx * 0.2, vy: p.vy * 0.2, life: 0.8, size: p.size * 0.5, color: p.trail, kind: 'steam', drag: 1 });
@@ -1032,7 +1036,7 @@ function renderPlay() {
   drawShip();
   drawRaid();
   if (!GLX.on) { drawBurst(); drawParticles(); }
-  if (G.blast && !GLX.on) { const k = G.blast.t / 0.45; if (k >= 1) G.blast = null; else { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = `rgba(127,224,255,${1 - k})`; ctx.lineWidth = 10 * (1 - k) + 2; ctx.beginPath(); ctx.arc(AST.x, AST.y, 40 + k * (G.blast.big ? 900 : 260), 0, 6.283); ctx.stroke(); ctx.restore(); G.blast.t += 1 / 60; } }
+  if (G.blast && !GLX.on) { const k = G.blast.t / 0.45; if (k >= 1) G.blast = null; else { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = `rgba(127,224,255,${1 - k})`; ctx.lineWidth = 10 * (1 - k) + 2; ctx.beginPath(); ctx.arc(AST.x, AST.y, 40 + k * (G.blast.big ? 900 : 260), 0, 6.283); ctx.stroke(); ctx.restore(); } }
   ctx.restore();
   if (G.phase === 'mining' && G.ast) drawAsteroidLabels();
   else if (G.next) {
@@ -1135,6 +1139,7 @@ function newCut(i = 0, n = 1) {
   return { p0: pt(), p1: pt(), t: 0, dur: rand(1.1, 1.7), trail: [], pos: null };
 }
 function turretPos() {
+  if (GLX.on) return Fleet.MOUNT[hullTier()].guns.map(shipPoint);
   const bob = Math.sin(G.time * 1.6) * 4, k = SHIP.k, g = geom();
   return g.turrets.map(t => { const [x, y] = Array.isArray(t) ? t : [t, g.ty]; return { x: SHIP.x + k * x, y: SHIP.y + bob + k * y }; });
 }
@@ -1455,6 +1460,7 @@ const ShipArt = (() => {
     sonic() { plate([[-3, -6], [3, -6], [2.4, -15], [-2.4, -15]], 'C', 0.5, 1); plate([[-13, -23], [-9, -17], [0, -14], [9, -17], [13, -23], [8, -20.500], [0, -18.500], [-8, -20.500]], 'C', 0.8, 1.500); dome(0, -21, 3.200, 0.4, 0.95, 'A'); lamp(0, -21, 1.8, '#ff7ad9'); turretBase(); lamp(0, 0, 1.8, '#ff7ad9'); },
   };
   function drone() { for (const s of [-1, 1]) { pipe([[0, 0], [s * 10, -3]], 2.6, 0.5, 'C'); plate(box(s * 11 - 3.500, -8, 7, 13, 2), 'D', 0.6, 1.500); cyl(s * 11 - 2.200, 4, 4.400, 4, true, 0.2, 0.7, 'C'); lamp(s * 11, -6, 0.9, '#9dff7a'); } plate([[-5, 6], [-6, -5], [-3, -13], [3, -13], [6, -5], [5, 6]], 'A', 0.7, 2); dome(0, -3, 3.400, 0.6, 1, 'B'); lamp(0, -3, 1.5, '#9dff7a'); cyl(-2.4, 5, 4.800, 5, true, 0.2, 0.7, 'D'); }
+  function dish() { dome(0, 0, 11, 0.25, 0.5, 'D'); for (let i = 0; i < 4; i++) dome(0, 0, 10 - i * 1.8, 0.5 - i * 0.09, 0.42 - i * 0.09, 'C'); for (let i = 0; i < 8; i++) { const t = i * 0.785; groove(0, 0, Math.cos(t) * 9.500, Math.sin(t) * 9.500, 0.6, 0.35); } pipe([[-7, 5], [0, 0]], 1, 0.8, 'D'); pipe([[7, 5], [0, 0]], 1, 0.8, 'D'); pipe([[0, -8], [0, 0]], 1, 0.8, 'D'); dome(0, 0, 2.600, 0.7, 1, 'A'); }
   function raider(big) {
     const R = '#7c2f28', K = '#33272a'; for (const s of [-1, 1]) { plate([[7, 0], [10, s * 13], [17, s * 16], [5, s * 20], [-14, s * 12], [-10, 0]], R, 0.4, 2); plate([[4, s * 6], [6, s * 13], [-8, s * 10], [-8, s * 5]], K, 0.52, 1.200); pipe([[-13, s * 9], [14, s * 15.500]], 1.4, 0.7, 'C'); lamp(14, s * 15.500, 0.9, '#ff5a3c'); cyl(-20, s * 8 - 2.500, 9, 5, false, 0.2, 0.7, K); }
     plate([[27, 0], [9, -6.500], [-15, -5.500], [-15, 5.500], [9, 6.500]], '#8f8a90', 0.75, 2.4); groove(-2, -6, -2, 6); groove(5, -6, 5, 6); plate([[2, -3], [13, -1.600], [13, 1.600], [2, 3]], K, 0.85, 1); lamp(9, 0, 1.6, '#ffae52'); cyl(-20, -3.500, 7, 7, false, 0.2, 0.8, K); if (big) for (const s of [-1, 1]) { plate([[-4, s * 11], [12, s * 9], [20, s * 11], [-2, s * 14]], '#5a5560', 0.8, 1); }
@@ -1466,7 +1472,7 @@ const ShipArt = (() => {
   }
   const DESIGNS = [{ draw: prospector, box: [-50, -80, 50, 66] }, { draw: excavator, box: [-70, -84, 70, 74] }, { draw: leviathan, box: [-140, -82, 168, 52] }, { draw: colossus, box: [-342, -90, 224, 66] }];
   for (const t in turrets) DESIGNS['t_' + t] = { draw: turrets[t], box: [-16, -35, 16, 14] };
-  DESIGNS.drone = { draw: drone, box: [-18, -17, 18, 13] }; DESIGNS.raider = { draw: () => raider(false), box: [-24, -23, 30, 23] }; DESIGNS.bigraider = { draw: () => raider(true), box: [-24, -23, 30, 23] }; DESIGNS.armour = { draw: armour, box: [150, -116, 222, 116] };
+  DESIGNS.drone = { draw: drone, box: [-18, -17, 18, 13] }; DESIGNS.raider = { draw: () => raider(false), box: [-24, -23, 30, 23] }; DESIGNS.bigraider = { draw: () => raider(true), box: [-24, -23, 30, 23] }; DESIGNS.dish = { draw: dish, box: [-13, -13, 13, 13] }; DESIGNS.armour = { draw: armour, box: [150, -116, 222, 116] };
 
   let tile = null;
   function blur(src, W, H, r) { const t = new Float32Array(W * H), o = new Float32Array(W * H), n = 2 * r + 1; for (let y = 0; y < H; y++) { let s = 0; const q = y * W; for (let x = -r; x < W; x++) { if (x + r < W) s += src[q + x + r]; if (x - r - 1 >= 0) s -= src[q + x - r - 1]; if (x >= 0) t[q + x] = s / n; } } for (let x = 0; x < W; x++) { let s = 0; for (let y = -r; y < H; y++) { if (y + r < H) s += t[(y + r) * W + x]; if (y - r - 1 >= 0) s -= t[(y - r - 1) * W + x]; if (y >= 0) o[y * W + x] = s / n; } } return o; }
@@ -1497,12 +1503,13 @@ const ShipArt = (() => {
     return (cache[id] = { alb: B, nrm: N, emi: cs[2], cv: cs[0], ctx: cs[0].getContext('2d'), x0, y0, w: x1 - x0, h: y1 - y0 });
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) for (const k in cache) delete cache[k]; });
-  function draw(ctx, tier, paint) { const q = get(tier, paint); ctx.drawImage(q.cv, q.x0, q.y0, q.w, q.h); }
-  const reset = () => { for (const k in cache) delete cache[k]; };   // repaint once the stencil font has loaded
+  function draw(ctx, tier, paint) { if (GLX.on && typeof tier === 'number') { const c = GLX.shipPic(tier, paint), b = Fleet.box[tier]; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(c, b[0], b[1], b[2] - b[0], b[3] - b[1]); return; } const q = get(tier, paint); ctx.drawImage(q.cv, q.x0, q.y0, q.w, q.h); }
+  const reset = () => { for (const k in cache) delete cache[k]; GLX.resetPics(); };   // repaint once the stencil font has loaded
   return { draw, get, reset };
 })();
 
 function drawShip() {
+  if (GLX.on) return;   // the lit renderer draws the 3D ship
   // Top-down. The hull body is a cached painting (ShipArt); flames, radiators, heat vents, tool lights,
   // the scanner dish and the tool heads are drawn live from HULL_GEOM.
   const bob = Math.sin(G.time * 1.6) * 4;
@@ -1553,6 +1560,7 @@ function drawShip() {
   // engine glow strips: brighter while travelling
   ctx.fillStyle = travelling ? '#d8f4ff' : '#4d7fae';
   for (const [fx, fy, fw, , dir] of g.engines) { if (dir === 'L') ctx.fillRect(fx - 1, fy - fw * 0.7, 2.5, fw * 1.4); else ctx.fillRect(fx - fw * 0.7, fy - 2, fw * 1.4, 2.5); }
+  if (!GLX.on) {
   // tool lights: one per tool, lit if owned, pulsing on the active one
   const [lx, ly, ldx] = g.toolLights;
   TOOL_ORDER.forEach((t, i) => {
@@ -1574,6 +1582,7 @@ function drawShip() {
   ctx.beginPath(); ctx.arc(dx, dy - 4, 5 + ping * 30, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
   ctx.globalAlpha = 1;
 
+  }
   // mining turrets: aim at their targets, styled per tool (they pop up on a swap)
   const mining = G.phase === 'mining' && G.ast;
   const tg = mining ? mineTargets() : null, T = turretPos();
@@ -1692,6 +1701,7 @@ function shipHotspots() {
   const g = geom(), tps = g.turrets.map(t => (Array.isArray(t) ? t : [t, g.ty]));
   const minX = Math.min(...tps.map(p => p[0])) - 14, maxX = Math.max(...tps.map(p => p[0])) + 14, minY = Math.min(...tps.map(p => p[1])) - 22, maxY = Math.max(...tps.map(p => p[1])) + 10;
   const dishX = SHIP.x + k * g.dish[0], dishY = SHIP.y + bob + k * (g.dish[1] - 2);
+  if (GLX.on) { const T = turretPos(), d = shipPoint(Fleet.MOUNT[hullTier()].dish), xs = T.map(t => t.x), ys = T.map(t => t.y), q = 20 * k; return { tool: { x: Math.min(...xs) - q, y: Math.min(...ys) - q * 1.5, w: Math.max(...xs) - Math.min(...xs) + 2 * q, h: Math.max(...ys) - Math.min(...ys) + q * 2.3 }, scanner: { x: d.x - 24, y: d.y - 24, w: 48, h: 48, cx: d.x, cy: d.y } }; }
   return {
     tool: { x: SHIP.x + k * minX, y: SHIP.y + bob + k * minY, w: k * (maxX - minX), h: k * (maxY - minY) },
     scanner: { x: dishX - 24, y: dishY - 24, w: 48, h: 48, cx: dishX, cy: dishY },
@@ -1931,7 +1941,7 @@ function drawNextShip(x, y, w, h) {
   const t = hullTier(), n = t + 1, hu = HULLS[n], it = G.avail.find(q => q.u.hull), band = h - 62, ready = it && canAfford(it.cost), k = it ? progress(it.cost) : S.mined / 6, hov = pointIn(G.mouse, x, y, w, h), pinned = S.run.pin === 'hull';
   if (ready) hazard(x - 4, y - 4, w + 8, h + 8, 9); plate(x, y, w, h, { tone: 'steel' }); if (hov) { rr(x, y, w, h, 4); ctx.fillStyle = 'rgba(255,248,225,0.06)'; ctx.fill(); }
   ctx.save(); well(x + 6, y + 6, w - 12, band - 6); rr(x + 6, y + 6, w - 12, band - 6, 3); ctx.clip(); drawSky(sector().id, x, y, w, band, false); { const g = ctx.createLinearGradient(x, 0, x + w, 0); g.addColorStop(0, 'rgba(10,11,13,0.9)'); g.addColorStop(0.5, 'rgba(10,11,13,0.35)'); g.addColorStop(1, 'rgba(10,11,13,0)'); ctx.fillStyle = g; ctx.fillRect(x, y, w, band); }
-  const [fw, fh, ox] = HULL_FIT[n], aw = n === 3 ? w * 0.6 : n === 2 ? w * 0.52 : w * 0.4, z = Math.min(aw / fw, (band - 8) / fh), cx = x + w - aw / 2 - 8, cy = y + band / 2 + 2;   // the ship fills in from the left as you save up
+  const b = GLX.on && Fleet.box[n], [fw, fh, ox] = b ? [(b[2] - b[0]) * 0.94, (b[3] - b[1]) * 0.95, -(b[0] + b[2]) / 2] : HULL_FIT[n], aw = n === 3 ? w * 0.6 : n === 2 ? w * 0.52 : w * 0.4, z = Math.min(aw / fw, (band - 8) / fh), cx = x + w - aw / 2 - 8, cy = y + band / 2 + 2 - (b ? (b[1] + b[3]) / 2 * z : 0);   // the ship fills in from the left as you save up
   const ship = () => { ctx.save(); ctx.translate(cx + ox * z, cy); ctx.scale(z, z); ShipArt.draw(ctx, n); ctx.restore(); }; ctx.save(); ctx.globalAlpha = 0.28; ship(); ctx.restore(); ctx.save(); ctx.beginPath(); ctx.rect(cx - aw / 2, y, aw * k, band); ctx.clip(); ship(); ctx.restore(); ctx.restore();
   if (pinned) { rr(x - 1, y - 1, w + 2, h + 2, 5); ctx.strokeStyle = BONE; ctx.lineWidth = 2; ctx.stroke(); }
   { const e = it && !ready ? etaText(it.cost) : ''; text(`${pinned ? 'Saving for' : 'Next ship'}${e ? `, ${e}` : ''}`, x + 16, y + 23, { size: 12, weight: 700, color: SOFT }); } text(hu.name, x + 16, y + 45, { size: 23, weight: 900, color: BONE }); if (band > 70) { text(`${HULLS[t].turrets} to ${hu.turrets} turrets`, x + 16, y + 62, { size: 12, color: BONE }); text(`${(hu.yieldMult / HULLS[t].yieldMult).toFixed(1)}x ore per rock`, x + 16, y + 77, { size: 12, color: BONE }); }
@@ -2311,7 +2321,7 @@ document.addEventListener('visibilitychange', () => {   // browsers may wipe hid
 // =====================================================================
 const GLX = (() => {
   let gl = null, cv = null, on = false, P = {}, M = {}, tex = {}, fbo = null, tried = false, t0 = 0;
-  const X = { on: false, res: 1, level: 2, spr: [], beams: [], parts: [], chunks: [], lights: [], rocks: [], shocks: [], cam: null, ui: null };
+  const X = { on: false, res: 1, level: 2, spr: [], beams: [], parts: [], chunks: [], lights: [], rocks: [], models: [], shocks: [], cam: null, ui: null };
   const MAT = { rocky: 0, icy: 1, metallic: 2, crystalline: 3, treasure: 4, titan: 5, steel: 6, shardice: 7, shardpink: 8, shardgold: 9 };
   const lin = v => Math.pow(v / 255, 2.2), linHex = h => hexRgb(h).map(lin);
   const css = c => { if (c[0] === '#') return [...linHex(c), 1]; const m = c.match(/[\d.]+/g).map(Number); if (c.startsWith('hsl')) { const [h, s, l] = [m[0] / 360, m[1] / 100, m[2] / 100], f = n => { const k = (n + h * 12) % 12; return Math.pow(l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)), 2.2); }; return [f(0), f(8), f(4), m[3] ?? 1]; } return [lin(m[0]), lin(m[1]), lin(m[2]), m[3] ?? 1]; };
@@ -2320,11 +2330,12 @@ const GLX = (() => {
   // ---------------------------------------------------------------- shaders
   const HEAD = `#version 300 es
 precision highp float; precision highp int; precision highp sampler3D; precision highp sampler2D;
-uniform sampler3D uN3; uniform float uT;
+uniform sampler3D uN3, uF; uniform float uT;
 vec3 safe(vec3 c){ return (c.r<1e4&&c.g<1e4&&c.b<1e4&&c.r>-1.&&c.g>-1.&&c.b>-1.)?max(c,vec3(0.)):vec3(0.); }   // one bad pixel must never reach the glow
-float n3(vec3 p){ return texture(uN3, p / 32.0).r; }
-float fbm(vec3 p){ return n3(p)*.5 + n3(p*2.03+7.1)*.25 + n3(p*4.1+3.7)*.125 + n3(p*8.3+1.3)*.0625 + .03; }
-float fbm3(vec3 p){ return (n3(p)*.5 + n3(p*2.03+7.1)*.25 + n3(p*4.1+3.7)*.125) * 1.14; }
+float n3(vec3 p){ return textureLod(uN3, p / 32.0, 0.).r; }
+vec4 fb(vec3 p){ vec4 t=textureLod(uF, p / 8.0, 0.); return vec4(t.r, (t.gba*2.-1.)*3.); }   // height and its slope
+float fbm3(vec3 p){ return textureLod(uF, p / 8.0, 0.).r; }
+float fbm(vec3 p){ return fbm3(p)*.84 + n3(p*8.3+1.3)*.16; }
 `;
   const LIGHT = `
 #define NL 14
@@ -2332,69 +2343,115 @@ uniform vec4 uLP[NL]; uniform vec3 uLC[NL]; uniform vec3 uKeyC, uFill, uRim;
 const vec3 KEY = vec3(-.56,-.60,.57);
 vec3 dyn(vec3 W, vec3 N, float gloss, out vec3 spec){ vec3 s=vec3(0.); spec=vec3(0.); for(int i=0;i<NL;i++){ if(uLP[i].w<=0.) break; vec3 d=uLP[i].xyz-W; float l=length(d), k=max(0.,1.-l/uLP[i].w); if(k<=0.) continue; k=k*k; d/=max(l,.001); float nl=dot(N,d); s+=uLC[i]*k*max(0.,nl*.85+.15); vec3 h=normalize(d+vec3(0,0,1)); spec+=uLC[i]*k*pow(max(0.,dot(N,h)),gloss)*step(0.,nl); } return s; }
 `;
+  const SHADOW = `
+uniform highp sampler2DShadow uSM; uniform mat3 uSB; uniform vec4 uSC; float gSh=1.;
+float shad(vec3 W, vec3 N){ if(uSC.w<=0.) return 1.; vec3 w=W-uSC.xyz+N*uSC.w*.007, q=vec3(dot(w,uSB[0]),dot(w,uSB[1]),-dot(w,uSB[2]))/uSC.w*.5+.5; if(any(lessThan(q,vec3(.002)))||any(greaterThan(q,vec3(.998)))) return 1.; q.z-=.0022; float a=0., t=1./1024.; for(int i=0;i<9;i++){ vec2 o=vec2(float(i%3)-1.,float(i/3)-1.)*t*1.3; a+=textureLod(uSM,vec3(q.xy+o,q.z),0.); } return a/9.; }
+`;
   // Rock surface. Shared by the big rock and by every flying piece
   const ROCK_MAT = `
 uniform vec3 uGlow;
-struct Surf { vec3 alb; vec3 emi; float spec; float gloss; float h; float sss; };
-Surf surf(int m, vec3 p, vec3 d, float inside, float rich){
-  Surf s; s.emi=vec3(0.); s.sss=0.; float a=fbm(p*3.1), b=fbm(p*9.7+5.), g=n3(p*46.);
-  s.h=a*.55+b*.3+g*.05; s.spec=.06; s.gloss=14.;
-  if(m==1){ // ice: deep blue inside, frost on top
-    float pl=fbm3(p*2.2+3.), fr=smoothstep(.42,.68,a); s.alb=mix(vec3(.018,.10,.23),vec3(.42,.63,.76),fr*.8+.06); float vein=pow(1.-abs(2.*n3(p*5.+9.)-1.),18.); s.alb+=vein*.16; s.spec=1.1; s.gloss=90.; s.sss=.28; s.h=a*.12+b*.04; if(inside>.5){ s.alb=mix(vec3(.10,.38,.58),vec3(.4,.72,.88),pl); s.sss=.8; } }
-  else if(m==7){ s.alb=vec3(.26,.55,.76); s.spec=1.3; s.gloss=70.; s.sss=.5; s.h=0.; }
-  else if(m==8){ s.alb=vec3(.60,.06,.40); s.spec=1.1; s.gloss=60.; s.sss=.5; s.emi=vec3(.42,.02,.26)*.32; s.h=0.; }
-  else if(m==9){ s.alb=vec3(.95,.6,.14); s.spec=1.4; s.gloss=50.; s.sss=.3; s.emi=vec3(.5,.28,.03)*.3; s.h=0.; }
-  else if(m==2){ // metal ore: dark slag with copper showing through
-    float r=1.-abs(2.*fbm3(p*2.1+20.)-1.), w=smoothstep(.80,.93,r); s.alb=mix(vec3(.045,.038,.036),vec3(.16,.125,.105),a*1.1+g*.15); s.alb=mix(s.alb,vec3(.86,.32,.10),w); s.spec=mix(.25,1.5,w); s.gloss=mix(18.,40.,w); s.h-=w*.12; s.emi=vec3(1.,.22,.03)*w*.16; if(inside>.5){ s.alb=mix(vec3(.05,.03,.025),vec3(.5,.18,.06),smoothstep(.45,.7,b)); } }
-  else if(m==3){ float r=1.-abs(2.*fbm3(p*1.9+40.)-1.), w=smoothstep(.89,.965,r); s.alb=mix(vec3(.03,.022,.05),vec3(.17,.13,.24),a); s.emi=vec3(1.,.10,.62)*w*.62; s.alb=mix(s.alb,vec3(.9,.3,.7),w); s.spec=.3; s.gloss=30.; if(inside>.5){ s.alb=vec3(.5,.10,.38)*(.5+b); s.emi+=vec3(.8,.08,.5)*smoothstep(.5,.75,b)*.3; s.spec=1.; } }
-  else if(m==4){ float r=1.-abs(2.*fbm3(p*2.3+60.)-1.), w=smoothstep(.76,.9,r); s.alb=mix(vec3(.05,.035,.02),vec3(.24,.17,.08),a); s.alb=mix(s.alb,vec3(1.,.62,.14),w); s.spec=mix(.2,2.,w); s.gloss=mix(16.,46.,w); s.emi=vec3(1.,.5,.06)*w*.22; s.h+=w*.06; }
-  else if(m==5){ float r=1.-abs(2.*fbm3(p*1.7+80.)-1.), w=smoothstep(.86,.97,r); s.alb=mix(vec3(.018,.019,.028),vec3(.10,.105,.14),a*1.2); s.emi=uGlow*w*(1.05+.4*sin(uT*1.7+p.x*3.)); s.spec=.4; s.gloss=26.; s.h=s.h*1.3-w*.2; if(inside>.5) s.emi+=uGlow*.35*b; }
-  else if(m==6){ s.alb=vec3(.16,.17,.20)*(.7+.6*a); s.spec=1.1; s.gloss=34.; s.h=g*.05; }
-  else { vec3 lo=vec3(.055,.040,.030), hi=vec3(.40,.30,.215); s.alb=mix(lo,hi,clamp(a*1.55-.28,0.,1.)); s.alb*=.72+.55*b; s.alb=mix(s.alb,vec3(.30,.19,.12),smoothstep(.62,.8,n3(p*1.7+30.))*.5); s.alb+=step(.965,g)*vec3(.25,.23,.2); if(inside>.5) s.alb=mix(vec3(.05,.035,.027),vec3(.24,.16,.11),b); }
-  if(rich>.5 && m<4){ float r=1.-abs(2.*fbm3(p*2.4+100.)-1.), w=smoothstep(.80,.92,r); s.alb=mix(s.alb,vec3(1.,.62,.13),w); s.spec=mix(s.spec,2.,w); s.gloss=mix(s.gloss,44.,w); s.emi+=vec3(1.,.5,.05)*w*.28; }
+struct Surf { vec3 alb; vec3 emi; vec3 g; float spec; float gloss; float h; float sss; };
+float vein(vec3 p, float lo, float hi, out float core){ float r=1.-abs(2.*fbm3(p)-1.); core=smoothstep(hi,1.,r); return smoothstep(lo,hi,r); }
+Surf surf(int m, vec3 p, vec3 V, float inside, float rich){
+  Surf s; s.emi=vec3(0.); s.sss=0.; vec4 A=fb(p*2.3), B=fb(p*8.1+5.), C=fb(p*23.+2.); float a=A.x, b=B.x, c=C.x, g=n3(p*46.), k;
+  s.h=a*.55+b*.3+c*.12; s.g=A.yzw*2.3*.55+B.yzw*8.1*.27+C.yzw*23.*.07; s.spec=.05; s.gloss=12.;
+  if(m==1){ // ice: clear and deep, with fractures hanging inside it and frost on top
+    float fr=smoothstep(.50,.74,a+b*.25-.08); vec3 q=p-V*.16, q2=p-V*.34; float in1=pow(1.-abs(2.*fbm3(q*1.7+9.)-1.),26.), in2=pow(1.-abs(2.*fbm3(q2*1.3+19.)-1.),22.), bub=smoothstep(.80,.9,n3(q*21.)); s.alb=mix(vec3(.010,.075,.17),vec3(.05,.24,.38),fbm3(q2*1.4+3.)); s.alb+=vec3(.42,.72,.86)*(in1*.55+in2*.28+bub*.10); s.alb=mix(s.alb,vec3(.40,.54,.62),fr*.62); s.spec=mix(.62,.22,fr); s.gloss=mix(110.,18.,fr); s.sss=.30; s.h=.62+fr*.1; s.g=B.yzw*8.1*.05*fr+A.yzw*.10; if(inside>.5){ s.alb=mix(vec3(.05,.24,.38),vec3(.38,.62,.74),b); s.g=B.yzw*8.1*.12; s.spec=1.2; s.gloss=40.; } }
+  else if(m==7){ s.alb=vec3(.20,.47,.66)+.12*b; s.spec=1.7; s.gloss=80.; s.sss=.45; s.g=vec3(0.); s.h=.7; }
+  else if(m==8){ s.alb=mix(vec3(.34,.02,.24),vec3(.74,.10,.50),b); s.spec=1.3; s.gloss=70.; s.sss=.45; s.emi=vec3(.42,.02,.26)*.22; s.g=vec3(0.); s.h=.7; }
+  else if(m==9){ s.alb=vec3(.80,.44,.09); s.spec=1.6; s.gloss=50.; s.sss=.2; s.emi=vec3(.5,.25,.03)*.08; s.g=vec3(0.); s.h=.7; }
+  else if(m==2){ // metal ore: dark slag, native copper in the seams
+    float w=vein(p*1.9+20.,.86,.955,k); s.alb=mix(vec3(.030,.026,.026),vec3(.135,.108,.092),a*.9+c*.35); s.alb=mix(s.alb,mix(vec3(.50,.155,.045),vec3(.90,.36,.13),c),w); s.spec=mix(.22,1.5,w); s.gloss=mix(18.,34.,w); s.h-=w*.10; s.emi=vec3(1.,.18,.02)*k*k*.35; if(inside>.5) s.alb=mix(vec3(.05,.03,.025),vec3(.42,.15,.05),smoothstep(.45,.75,b)); }
+  else if(m==3){ float w=vein(p*1.7+40.,.925,.985,k); s.alb=mix(vec3(.026,.020,.042),vec3(.145,.11,.20),a*.8+c*.3); s.emi=vec3(1.,.09,.58)*(w*.20+k*k*1.5); s.alb=mix(s.alb,vec3(.5,.10,.36),w); s.h-=w*.08; s.spec=.3; s.gloss=28.; if(inside>.5){ s.alb=mix(vec3(.12,.02,.10),vec3(.55,.10,.40),c); s.emi+=vec3(.8,.07,.48)*smoothstep(.55,.8,b)*.35; s.spec=.9; } }
+  else if(m==4){ float w=vein(p*2.1+60.,.84,.94,k); s.alb=mix(vec3(.040,.028,.017),vec3(.19,.135,.07),a*.8+c*.3); s.alb=mix(s.alb,mix(vec3(.62,.32,.05),vec3(1.,.66,.18),c),w); s.spec=mix(.2,1.7,w); s.gloss=mix(14.,38.,w); s.emi=vec3(1.,.45,.05)*k*k*.28; s.h+=w*.05; }
+  else if(m==5){ float w=vein(p*1.35+80.,.915,.985,k); s.alb=mix(vec3(.014,.015,.021),vec3(.085,.088,.112),a*.8+c*.35); s.emi=uGlow*(w*.28+k*k*(2.6+1.1*sin(uT*1.7+p.x*3.))); s.alb*=1.-w*.7; s.spec=.38; s.gloss=22.; s.h-=w*.22; s.g*=1.25; if(inside>.5) s.emi+=uGlow*smoothstep(.5,.8,b)*.6; }
+  else if(m==6){ s.alb=vec3(.13,.135,.15)*(.6+.7*a); s.alb=mix(s.alb,vec3(.22,.10,.05),smoothstep(.55,.75,b)*.6); s.spec=.9; s.gloss=26.; s.g*=.15; }
+  else { s.alb=mix(vec3(.050,.037,.028),vec3(.36,.275,.20),clamp(a*1.35-.18,0.,1.)); s.alb*=(.55+.8*c)*(.78+.44*n3(p*61.)); s.alb=mix(s.alb,vec3(.27,.16,.095),smoothstep(.58,.78,fbm3(p*1.1+30.))*.55); s.alb+=step(.972,g)*vec3(.22,.21,.19); if(inside>.5) s.alb=mix(vec3(.040,.028,.021),vec3(.20,.135,.092),b); }
+  if(rich>.5 && m<4){ float w=vein(p*2.0+100.,.875,.955,k); s.alb=mix(s.alb,mix(vec3(.62,.32,.05),vec3(1.,.66,.18),c),w); s.spec=mix(s.spec,1.7,w); s.gloss=mix(s.gloss,38.,w); s.emi+=vec3(1.,.45,.04)*k*k*.35; }
   return s; }
-vec3 bump(vec3 W, vec3 N, float h, float k){ vec3 dx=dFdx(W), dy=dFdy(W); float hx=dFdx(h), hy=dFdy(h); vec3 r1=cross(dy,N), r2=cross(N,dx); float det=dot(dx,r1); vec3 g=sign(det)*(hx*r1+hy*r2), q=abs(det)*N - g*k; float l=length(q); return l>1e-7?q/l:N; }
+vec3 tilt(vec3 N, vec3 g, float k){ vec3 q=N-(g-N*dot(g,N))*k; float l=length(q); return l>1e-6?q/l:N; }
 vec3 heatCol(float h){ return vec3(1.,.20,.02)*h*h*1.7 + vec3(1.,.60,.22)*pow(h,5.)*2.2; }
-vec3 shade(Surf s, vec3 W, vec3 N, vec3 P){ vec3 V=vec3(0,0,1); float nl=dot(N,KEY), dif=max(0.,nl), wrap=max(0.,(nl+s.sss)/(1.+s.sss)); float ao=clamp(.45+s.h*1.15,.35,1.12); vec3 H=normalize(KEY+V); float fr=pow(clamp(1.-N.z,0.,1.),3.);
-  vec3 sp, d=dyn(W,N,s.gloss,sp); vec3 c=s.alb*(uKeyC*mix(dif,wrap,step(.01,s.sss))+uFill*(.55+.45*N.y)+d)*ao; vec3 sc=mix(vec3(1.),s.alb*1.6,step(1.1,s.spec)*step(s.sss,.2)); c+=sc*s.spec*(uKeyC*pow(max(0.,dot(N,H)),s.gloss)*(s.gloss*.012+.12)+sp*.7); c+=uRim*fr*(.35+s.spec*.3)*max(0.,dot(N,normalize(vec3(.75,.55,-.1)))+.25)*ao; c+=s.alb*s.sss*uRim*fr*.8; return c+s.emi; }
+vec3 shade(Surf s, vec3 W, vec3 N, float occ){ vec3 V=vec3(0,0,1); float nl=dot(N,KEY), dif=max(0.,nl), wrap=max(0.,(nl+s.sss)/(1.+s.sss)); float ao=clamp(.40+s.h*1.2,.3,1.12)*occ; vec3 H=normalize(KEY+V); float fr=pow(clamp(1.-N.z,0.,1.),3.);
+  vec3 sp, d=dyn(W,N,s.gloss,sp); vec3 c=s.alb*(uKeyC*gSh*mix(dif,wrap,step(.01,s.sss))+uFill*(.55+.45*N.y)+d)*ao; vec3 sc=mix(vec3(1.),s.alb*1.6,step(1.1,s.spec)*step(s.sss,.2)); c+=sc*s.spec*(uKeyC*gSh*pow(max(0.,dot(N,H)),s.gloss)*(s.gloss*.012+.12)+sp*.7); c+=uRim*fr*(.35+s.spec*.3)*max(0.,dot(N,normalize(vec3(.75,.55,-.1)))+.25)*ao; c+=s.alb*s.sss*uRim*fr*.8; if(s.sss>.05) c+=vec3(.55,.75,.85)*fr*uKeyC*.10*occ; return c+s.emi; }
 `;
   const SRC = {
     rockV: HEAD + `
 layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec4 aD;
 uniform mat3 uR; uniform vec3 uC; uniform float uS; uniform vec4 uCam; uniform vec4 uSeed[34]; uniform int uNS; uniform float uSonic; uniform vec3 uImp;
-out vec3 vW,vN,vO,vD; out float vK, vPop;
-void main(){ vec3 d=aD.xyz, q=aP; float b=-9.; int id=0; vec3 dn=normalize(d+ (vec3(n3(d*6.),n3(d*6.+9.),n3(d*6.+21.))-.5)*.16); for(int i=0;i<34;i++){ if(i>=uNS) break; float k=dot(dn,uSeed[i].xyz); if(k>b){ b=k; id=i; } } float pop=uNS>0?uSeed[id].w:0.; vPop=pop;
-  if(aD.w>.5) q=mix(q,vec3(0.),step(.5,pop)); else q*=1.-.30*pop*(1.+.25*(n3(d*9.)-.5));
-  q+=d*uSonic*.022*sin(dot(d,uImp)*26.-uT*34.); vO=q; vD=d; vK=aD.w; vN=uR*aN; vec3 w=uR*q*uS+uC; vW=w; gl_Position=vec4(w.xy*uCam.xz+uCam.yw, -w.z/3000., 1.); }`,
-    rockF: HEAD + LIGHT + ROCK_MAT + `
-in vec3 vW,vN,vO,vD; in float vK, vPop; out vec4 o;
-uniform int uM; uniform float uRich,uDam,uFlash,uSonic,uSd; uniform vec4 uSeed[34]; uniform int uNS; uniform vec3 uImp,uHot; uniform sampler2D uDmg;
-void main(){ vec3 d=normalize(vD), p=vO+uSd; vec3 flatN=cross(dFdx(vW),dFdy(vW)); float fl=length(flatN); flatN=fl>1e-9?flatN/fl:vec3(0.,0.,1.); if(flatN.z<0.) flatN=-flatN; vec3 N=normalize(vN);
-  if(vK>.5){ int mk=uM==1?7:uM==4?9:8; Surf s=surf(mk,p,d,0.,0.); vec3 c=shade(s,vW,flatN,p); float e=pow(clamp(1.-abs(flatN.z),0.,1.),2.); c+=s.alb*e*.8; o=vec4(c+uFlash*s.alb*1.5,1.); return; }
-  float d1=9.,d2=9.; int i1=0,i2=0; vec3 dn=normalize(d+(vec3(n3(d*6.),n3(d*6.+9.),n3(d*6.+21.))-.5)*.16); for(int i=0;i<34;i++){ if(i>=uNS) break; float k=distance(dn,uSeed[i].xyz); if(k<d1){ d2=d1; i2=i1; d1=k; i1=i; } else if(k<d2){ d2=k; i2=i; } }
-  float edge=d2-d1, pop=uNS>0?uSeed[i1].w:0., nb=uNS>0?uSeed[i2].w:0.; float pair=fract(sin(float(min(i1,i2))*12.9+float(max(i1,i2))*78.2)*4375.5);
-  float open=clamp((uDam*1.3-(distance(d,uImp)*.30+pair*.32))*4.5,0.,1.); vec2 uv=vec2(atan(d.z,d.x)/6.28318+.5, acos(clamp(d.y,-1.,1.))/3.14159); vec2 dm=texture(uDmg,uv).rg;
-  Surf s=surf(uM,p,d,pop,uRich); float w=.010+.050*open, cr=open*(1.-smoothstep(w*.35,w,edge)); float wall=max(abs(pop-nb)*(1.-smoothstep(0.,.07,edge)), 0.);
-  if(uM==1||pop>.01||wall>.3) N=normalize(mix(N,flatN,uM==1?.85:.8)); s.h-=cr*.7+dm.x*.55; s.alb*=1.-cr*.92; s.alb=mix(s.alb,s.alb*.35,dm.x*.8); if(pop>.5) s.alb*=.75; s.spec*=1.-cr;
-  N=bump(vW,N,s.h,uM==1?10.:26.); vec3 c=shade(s,vW,N,p);
-  float deep=clamp((uDam-.42)/.5,0.,1.); c+=uHot*cr*deep*(uM==0?.9:1.5)*(.75+.25*sin(uT*8.+pair*20.)); c+=uHot*wall*pop*(uM==2||uM==5||uM==3?.9:.12)*(1.-smoothstep(0.,.09,edge));
-  if(dm.y>.003){ if(uM==1) c+=vec3(.12,.50,.85)*dm.y*dm.y*1.1+vec3(.8,.95,1.)*pow(dm.y,5.)*1.2; else c+=heatCol(dm.y); }
-  if(uSonic>.01){ float r=pow(max(0.,sin(distance(d,uImp)*15.-uT*17.)),14.); c+=vec3(1.,.12,.68)*r*uSonic*(.05+.75*max(cr,1.-smoothstep(0.,.05,edge)))*smoothstep(1.8,.1,distance(d,uImp)); }
-  o=vec4(safe(c+uFlash*(s.alb*1.4+.05)),1.); }`,
+out vec3 vW,vN,vO,vD; out float vK;
+void main(){ vec3 d=aD.xyz, q=aP; if(aD.w>.5){ float b=-9., pop=0.; for(int i=0;i<34;i++){ if(i>=uNS) break; float k=dot(d,uSeed[i].xyz); if(k>b){ b=k; pop=uSeed[i].w; } } q*=1.-step(.5,pop); }
+  q+=d*uSonic*.022*sin(dot(d,uImp)*26.-uT*34.); vO=q; vD=d; vK=aD.w; vN=aN; vec3 w=uR*q*uS+uC; vW=w; gl_Position=vec4(w.xy*uCam.xz+uCam.yw, -w.z/3000., 1.); }`,
+    rockF: HEAD + LIGHT + SHADOW + ROCK_MAT + `
+in vec3 vW,vN,vO,vD; in float vK; out vec4 o;
+uniform mat3 uR; uniform vec3 uC; uniform float uS; uniform int uM; uniform float uRich,uDam,uFlash,uSonic,uSd,uFog; uniform vec3 uFogC; uniform vec4 uSeed[34]; uniform int uNS; uniform vec3 uImp,uHot; uniform sampler2D uDmg;
+vec3 wob(vec3 d){ return normalize(d+(vec3(n3(d*6.),n3(d*6.+9.),n3(d*6.+21.))-.5)*.16+(vec3(n3(d*21.),n3(d*21.+9.),n3(d*21.+21.))-.5)*.035); }
+void near2(vec3 dn, out int i1, out int i2, out float d1, out float d2){ d1=9.; d2=9.; i1=0; i2=0; for(int i=0;i<34;i++){ if(i>=uNS) break; float k=distance(dn,uSeed[i].xyz); if(k<d1){ d2=d1; i2=i1; d1=k; i1=i; } else if(k<d2){ d2=k; i2=i; } } }
+void main(){ vec3 d=normalize(vD), V=vec3(0,0,1)*uR; vec3 fN=cross(dFdx(vO),dFdy(vO)); float fl=length(fN); fN=fl>1e-9?fN/fl:normalize(vN); if(dot(fN,V)<0.) fN=-fN; vec3 N=normalize(vN);
+  if(vK>.5){ int mk=uM==1?7:uM==4?9:8; Surf s=surf(mk,vO*2.+uSd,V,0.,0.); gSh=shad(vW,uR*fN); vec3 c=shade(s,vW,uR*fN,1.); float e=pow(clamp(1.-dot(fN,V),0.,1.),2.); c+=s.alb*e*.7; c=mix(c,uFogC,uFog); o=vec4(safe(c+uFlash*s.alb*1.5),1.); return; }
+  int i1,i2; float d1,d2; vec3 dn=wob(d); near2(dn,i1,i2,d1,d2); vec3 q=vO, W=vW; float inside=0., occ=1., wall=0., dep=0.;
+  if(uNS>0 && uSeed[i1].w>.5){ // this piece is gone: look into the hole until we meet the floor or a broken wall
+    float r0=length(vO), hit=0.; vec3 rd=-V, from=uSeed[i1].xyz; q=vO+rd*.012; for(int i=0;i<26;i++){ q+=rd*.036; float rr=length(q); if(rr<r0*.70){ hit=1.; break; } vec3 e=wob(q/rr); int a1=0; float b1=9.; for(int k=0;k<34;k++){ if(k>=uNS) break; float z=distance(e,uSeed[k].xyz); if(z<b1){ b1=z; a1=k; } } if(rr>r0*1.10) break; if(uSeed[a1].w<.5){ if(rr>r0*1.02) break; hit=2.; N=normalize(from-uSeed[a1].xyz+q*.15); break; } from=uSeed[a1].xyz; }
+    if(hit<.5) discard; inside=1.; dep=clamp((r0-length(q))/(r0*.30),0.,1.); occ=hit<1.5?.50:mix(.95,.42,dep); wall=hit>1.5?1.:0.; if(hit<1.5) N=normalize(q); W=uR*q*uS+uC; d=normalize(q); }
+  float fade=1.-inside; Surf s=surf(uM,q+uSd,V,inside,uRich*fade);
+  vec3 g=s.g*(uM==1?.10:uM==5?.075:.062); if(uM==1&&inside<.5) N=normalize(mix(N,fN,.92));
+  // cracks: a real gap with chipped edges, growing out from where the ship is working
+  float edge=d2-d1, pair=fract(sin(float(min(i1,i2))*12.9+float(max(i1,i2))*78.2)*4375.5), open=clamp((uDam*1.3-(distance(d,uImp)*.30+pair*.32))*4.5,0.,1.)*fade, w=(.007+.034*open)*(.55+.9*n3(q*17.)), cr=open*(1.-smoothstep(w*.45,w,edge)), lip=open*(1.-smoothstep(w,w*3.2,edge))*(1.-cr); vec3 dir=normalize(uSeed[i2].xyz-uSeed[i1].xyz+1e-5); g-=dir*lip*1.1; occ*=1.-lip*.35;
+  vec2 uv=vec2(atan(d.z,d.x)/6.28318+.5, acos(clamp(d.y,-1.,1.))/3.14159); vec2 dm=textureLod(uDmg,uv,0.).rg*fade; if(dm.x>.01){ float x1=textureLod(uDmg,uv+vec2(1./256.,0.),0.).r-textureLod(uDmg,uv-vec2(1./256.,0.),0.).r, y1=textureLod(uDmg,uv+vec2(0.,1./128.),0.).r-textureLod(uDmg,uv-vec2(0.,1./128.),0.).r; float sy=max(.15,sqrt(1.-d.y*d.y)); vec3 eu=vec3(-d.z,0.,d.x)/sy, ev=vec3(d.x*d.y/sy,-sy,d.z*d.y/sy); g-=(eu*x1/sy*1.0+ev*y1)*1.1; }
+  s.alb*=mix(1.,uM==1?.55:.30,dm.x*.9); s.spec*=1.-cr; if(uM==1) s.alb=mix(s.alb,vec3(.70,.86,.93),(cr*.55+lip*.35)); else s.alb*=1.-cr*.97;
+  gSh=shad(W,uR*N); N=uR*tilt(N,g,1.); vec3 c=shade(s,W,N,occ);
+  float deep=clamp((uDam-.42)/.5,0.,1.), thin=pow(open*(1.-smoothstep(0.,w*.7,edge)),2.), fl2=.55+.45*n3(q*5.+vec3(0.,uT*1.6,0.)); if(uM!=1) c+=uHot*thin*deep*fl2*(uM==0?1.3:2.8); if(inside>.5&&(uM==2||uM==5||uM==3)) c+=uHot*pow(dep,2.)*(.16+.5*fl2*smoothstep(.45,.8,fbm3(q*4.+7.)));
+  if(dm.y>.003){ if(uM==1) c+=vec3(.12,.50,.85)*dm.y*dm.y*1.1+vec3(.8,.95,1.)*pow(dm.y,5.)*1.2; else c+=heatCol(dm.y*(.75+.4*n3(q*24.))); }
+  if(uSonic>.01){ float z=distance(d,uImp), rr=pow(max(0.,sin(z*15.-uT*17.)),14.); c+=vec3(1.,.12,.68)*rr*uSonic*(.05+.75*max(cr,1.-smoothstep(0.,.04,edge)))*smoothstep(1.8,.1,z); }
+  c=mix(c,uFogC,uFog); o=vec4(safe(c+uFlash*(s.alb*1.4+.05)),1.); }`,
+    shV: HEAD + `
+layout(location=0) in vec3 aP; layout(location=2) in vec4 aD; uniform mat3 uR,uSB; uniform vec4 uSeed[34]; uniform int uNS; uniform vec3 uC; uniform float uS,uExt;
+void main(){ vec3 q=aP; if(uNS>0&&aD.w>.5){ float b=-9.,p=0.; for(int i=0;i<34;i++){ if(i>=uNS) break; float k=dot(aD.xyz,uSeed[i].xyz); if(k>b){ b=k; p=uSeed[i].w; } } q*=1.-step(.5,p); } vec3 w=uR*q*uS+uC; gl_Position=vec4(dot(w,uSB[0]),dot(w,uSB[1]),-dot(w,uSB[2]),uExt); }`,
+    shF: HEAD + `void main(){}`,
+    shipV: HEAD + `
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec4 aM; uniform mat3 uR; uniform vec3 uC; uniform float uS; uniform vec4 uCam; out vec3 vP,vN,vW; flat out float vM; out vec3 vA;
+void main(){ vP=aP; vN=aN; vM=aM.x; vA=aM.yzw; vec3 w=uR*aP*uS+uC; vW=w; gl_Position=vec4(w.xy*uCam.xz+uCam.yw,-w.z/3000.,1.); }`,
+    shipF: HEAD + LIGHT + SHADOW + `
+in vec3 vP,vN,vW; flat in float vM; in vec3 vA; out vec4 o; uniform mat3 uR; uniform vec3 uPal[4]; uniform vec3 uTool,uEng,uNa,uNb; uniform float uFlash,uPic,uUS,uDim; uniform sampler2D uDec;
+float h1(float x){ return fract(sin(x*91.345)*47453.5453); }
+float pnl(vec2 uv, vec2 sz, float sd, float fw, out float id, out vec2 e){ float y=uv.y/sz.y+sd*3.7, r=floor(y), w=sz.x*(.8+.5*h1(floor(sd*7.))), u=uv.x/w+sd*2.3, c=floor(u); id=h1(c*13.1+r*7.7+sd*3.); vec2 f=vec2(fract(u),fract(y)); e=min(f,1.-f)*vec2(w,sz.y); float sx=floor(u+.5), sy=floor(y+.5), hx=h1(sx*5.3+r*3.1+sd), hy=h1(sy*4.1+c*2.7+sd*2.); float d=min(e.x+step(hx,.42)*9.,e.y+step(hy,.34)*9.); return (1.-smoothstep(.08,.08+max(fw*1.1,.12),d))*clamp(1.4-fw*1.1,0.,1.); }
+vec3 envc(vec3 R){ float k=dot(R,KEY); return mix(mix(uNb*.10+.012,uNa*.16+.02,smoothstep(-.5,.6,R.x)),uKeyC*.34,smoothstep(.35,.97,k))+uRim*pow(max(0.,dot(R,normalize(vec3(.8,.5,.15)))),5.)*.30; }
+void main(){ int m=int(vM+.5); vec3 p=vP, No=normalize(vN), an=abs(No); vec2 uv=an.z>max(an.x,an.y)?p.xy:an.x>an.y?p.yz:p.xz; float fw=max(length(dFdx(p)),length(dFdy(p))); float ao=vA.x, sd=vA.y, we=vA.z;
+  vec3 col=vec3(.1), emi=vec3(0.); float met=0., rough=.55, id=0., id2=0., ln=0.; vec2 e,e2; vec4 F=fb(p*.055+sd), F2=fb(p*.42+sd*1.7); float grit=n3(p*2.3);
+  if(m==13){ vec4 t=texture(uDec,vec2(vA.y,vA.z)); float wear=smoothstep(.22,.34,F2.x+grit*.12); if(t.a*wear<.35) discard; col=vA.x>.5?vec3(.022,.020,.018):vec3(.66,.61,.50); rough=.7; ao=1.; }
+  else if(m==5){ col=vec3(.006,.014,.022); met=1.; rough=.06; float gx=No.x+No.y*.55; emi=vec3(.03,.17,.25)*(.2+.8*smoothstep(-.6,.9,No.y))+vec3(.42,.60,.68)*(smoothstep(.09,.05,abs(gx+.42))+.5*smoothstep(.05,.02,abs(gx+.24)))*.55; }
+  else if(m==6){ vec2 g=uv/vec2(2.7,2.5), c=floor(g), f=abs(fract(g)-.5); float fr=max(smoothstep(.33,.33+fw*.4,f.x),smoothstep(.27,.27+fw*.4,f.y)); float h=h1(c.x*7.3+c.y*31.7+floor(sd*9.)); col=mix(vec3(.010,.013,.018),uPal[1]*.55,fr); rough=mix(.1,.6,fr); met=1.-fr; vec3 l=h<.66?vec3(1.,.66,.32):vec3(.40,.78,1.); emi=l*step(.38,h)*(1.-fr)*(.35+.65*h1(h*57.))*1.05; }
+  else if(m==7){ emi=uEng*(.75+.35*n3(vec3(p.xy*.5,uT*9.))); col=vec3(.02); }
+  else if(m==9){ float q=fb(p*.32+sd).x; col=mix(vec3(.05,.036,.028),vec3(.30,.20,.13),q); col=mix(col,vec3(.62,.24,.08),smoothstep(.62,.72,F2.x)); rough=.8; No=normalize(No-F2.yzw*.10); }
+  else if(m==10){ emi=vec3(1.,.05,.02)*(.35+3.*smoothstep(.55,.95,sin(uT*3.2+p.x*.3))); }
+  else if(m==11){ emi=vec3(.10,1.,.22)*(.35+2.4*smoothstep(.55,.95,sin(uT*3.2+p.x*.3))); }
+  else if(m==12){ emi=vec3(1.,.78,.45)*2.2; }
+  else if(m==14){ emi=uTool*2.4; }
+  else {
+    float big=m==0?1.:.8; ln=pnl(uv,vec2(27.,17.)*big,sd,fw,id,e); float l2=pnl(uv+3.1,vec2(8.5,6.5)*big,sd+4.,fw,id2,e2); bool sub=id>.74; if(sub) ln=max(ln,l2*.6);
+    vec3 base=m==0?uPal[0]:m==1?uPal[1]:m==2?uPal[2]:m==15?vec3(.20,.030,.022):m==4?vec3(.013,.014,.016):m==8?vec3(.62,.36,.045):uPal[3]; col=base*(.94+.10*id)*(sub?(.90+.20*id2):1.);
+    if(m==0&&id>.95) col=mix(col,uPal[1]*1.1,.88); if(m==1&&id>.93) col=uPal[0]*.8; if(m==8) col=mix(vec3(.62,.36,.045),vec3(.016,.015,.014),smoothstep(-.02,.02,sin((p.x+p.y+p.z)*1.15))); met=m==0||m==8||m==15?.12:m==4?0.:.82; rough=m==0||m==15?.42:m==2?.30:m==4?.8:.46;
+    float rv=1.-smoothstep(.22,.22+max(fw,.12),length(e-vec2(.95))); if(id>.28&&m!=4&&fw<.8){ col=mix(col,col*1.5+.03,rv*.7); }
+    float dirt=smoothstep(.44,.80,F.x*.75+F2.x*.32); col=mix(col,col*.34+vec3(.018,.012,.008),dirt*.62); rough=mix(rough,.8,dirt*.6); col*=.90+.20*grit;
+    float chip=smoothstep(.50,.60,F2.x*.7+grit*.34+we*.20-.10*(1.-we)); float bare=chip*(we*.85+(m==0?.16:.05)*step(.66,F.x)); col=mix(col,vec3(.42,.42,.43),bare); met=mix(met,.95,bare); rough=mix(rough,.30,bare);
+    col*=1.-ln*.58; No=normalize(No-F2.yzw*.012); if(m==3) col*=.8; }
+  vec3 N=normalize(uR*No), V=vec3(0.,0.,1.); gSh=shad(vW,normalize(uR*vN)); float gl=mix(90.,9.,rough), nl=max(0.,dot(N,KEY)); vec3 sp, d=dyn(vW,N,gl,sp), H=normalize(KEY+V); float fr=pow(clamp(1.-N.z,0.,1.),4.); vec3 F0=mix(vec3(.045),col,met);
+  float cav=ao*(1.-ln*.35); vec3 c=col*(1.-met*.72)*(uKeyC*nl*gSh+(uFill*1.55+.018)*(.55+.45*N.z)*cav+d*1.15); c+=F0*(uKeyC*gSh*pow(max(0.,dot(N,H)),gl)*(gl*.05+.25)+sp*(1.1+gl*.012)); c+=(F0+fr*.5*(1.-rough))*envc(reflect(-V,N))*cav*mix(1.6,.6,rough)*2.2; c+=uRim*pow(clamp(1.-N.z,0.,1.),3.)*max(0.,dot(N,normalize(vec3(.7,.6,-.1)))+.2)*.35*cav; c+=emi+uFlash*(col+.25);
+  c=safe(c); if(uDim<.99) c=mix(vec3(dot(c,vec3(.33))),c,.45)*uDim; if(uPic>.5){ vec3 y=max(c-.66,0.); c=min(c,vec3(.66))+.34*(1.-exp(-y/.42)); c=pow(c,vec3(1./2.2)); } o=vec4(c,1.); }`,
     chunkV: HEAD + `
 layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=3) in vec4 iA; layout(location=4) in vec4 iQ; layout(location=5) in vec4 iB; layout(location=6) in vec4 iC;
-uniform vec4 uCam; out vec3 vW,vO,vN; flat out vec4 vB; flat out vec4 vC;
+uniform vec4 uCam; out vec3 vW,vO,vN; flat out vec4 vB; flat out vec4 vC; flat out vec4 vQ;
 vec3 rot(vec4 q, vec3 v){ return v+2.*cross(q.xyz,cross(q.xyz,v)+q.w*v); }
-void main(){ vec3 q=aP*iC.xyz; vO=q; vec3 w=rot(iQ,q)*iA.w+iA.xyz; vN=rot(iQ,normalize(aN/iC.xyz)); vW=w; vB=iB; vC=iC; gl_Position=vec4(w.xy*uCam.xz+uCam.yw,-w.z/3000.,1.); }`,
-    chunkF: HEAD + LIGHT + ROCK_MAT + `
-in vec3 vW,vO,vN; flat in vec4 vB; flat in vec4 vC; out vec4 o; uniform vec3 uFogC;
-void main(){ vec3 f=cross(dFdx(vW),dFdy(vW)); float fl=length(f); if(fl<1e-9) discard; f/=fl; if(f.z<0.) f=-f; int m=int(vB.x+.5); vec3 p=vO*vC.w+vB.y; float inside=(m<6&&vO.z<.12&&vB.w<.5)?1.:0.; Surf s=surf(m,p,normalize(vO),inside,0.); vec3 N=m==0?normalize(mix(f,vN,.45)):f; if(m<6) N=bump(vW,N,s.h,min(16.,5.+vC.w*6.)); vec3 c=shade(s,vW,N,p); c+=heatCol(vB.z*(inside>.5?1.:.35)*(.55+.45*n3(p*4.))); if(m==3&&inside>.5) c+=vec3(.7,.06,.45)*.4; c=mix(c,uFogC,vB.w>1.?vB.w-1.:0.); o=vec4(safe(c),1.); }`,
+void main(){ vec3 q=aP*iC.xyz; vO=q; vec3 w=rot(iQ,q)*iA.w+iA.xyz; vN=normalize(aN/iC.xyz); vQ=iQ; vW=w; vB=iB; vC=iC; gl_Position=vec4(w.xy*uCam.xz+uCam.yw,-w.z/3000.,1.); }`,
+    chunkF: HEAD + LIGHT + 'float gSh=1.;' + ROCK_MAT + `
+in vec3 vW,vO,vN; flat in vec4 vB; flat in vec4 vC; flat in vec4 vQ; out vec4 o; uniform vec3 uFogC;
+vec3 rot(vec4 q, vec3 v){ return v+2.*cross(q.xyz,cross(q.xyz,v)+q.w*v); }
+void main(){ vec3 f=cross(dFdx(vO),dFdy(vO)); float fl=length(f); if(fl<1e-10) discard; f/=fl; if(dot(f,vO)<0.) f=-f; int m=int(vB.x+.5); vec3 p=vO*vC.w+vB.y, V=rot(vec4(-vQ.xyz,vQ.w),vec3(0,0,1)); float inside=(m<6&&dot(f,vec3(0,0,1))<.25&&vB.w<.5)?1.:0.; Surf s=surf(m,p,V,inside,0.); vec3 N=m<6?normalize(mix(f,vN,.35)):f; N=rot(vQ,tilt(N,s.g,.055*min(1.,vC.w*1.4))); vec3 c=shade(s,vW,N,1.); float ht=vB.z*(inside>.5?1.:.45)*(.35+.9*n3(p*7.)); c+=heatCol(ht)*step(.01,vB.z); c=mix(c,uFogC,vB.w>1.?vB.w-1.:0.); o=vec4(safe(c),1.); }`,
     sprV: HEAD + `layout(location=0) in vec2 aQ; uniform vec4 uBox; uniform vec4 uPos; uniform vec2 uSc; uniform vec4 uCam; out vec2 vU; out vec3 vW;
 void main(){ vU=aQ; vec2 p=(uBox.xy+aQ*uBox.zw)*uSc; float c=cos(uPos.w), s=sin(uPos.w); p=vec2(p.x*c-p.y*s,p.x*s+p.y*c)+uPos.xy; vW=vec3(p,uPos.z); gl_Position=vec4(p*uCam.xz+uCam.yw,-uPos.z/3000.,1.); }`,
-    sprF: HEAD + LIGHT + `in vec2 vU; in vec3 vW; out vec4 o; uniform sampler2D uA,uNm,uE; uniform float uBaked,uRot,uFlash,uAl; uniform vec3 uTint;
+    sprF: HEAD + LIGHT + `in vec2 vU; in vec3 vW; out vec4 o; uniform sampler2D uA,uNm,uE; uniform float uBaked,uRot,uFlash,uAl,uDim; uniform vec3 uTint;
 void main(){ vec4 t=texture(uA,vU); if(t.a<.004) discard; vec3 a=pow(t.rgb/t.a,vec3(2.2)); vec4 nt=texture(uNm,vU); vec3 n=nt.xyz*2.-1.; float c=cos(uRot),s=sin(uRot); vec3 N=normalize(vec3(n.x*c-n.y*s,n.x*s+n.y*c,max(.05,n.z))); vec3 e=pow(texture(uE,vU).rgb,vec3(2.2));
  vec3 sp, d=dyn(vW,N,26.,sp); vec3 H=normalize(KEY+vec3(0,0,1)); vec3 col; if(uBaked>.5) col=a*(uTint*1.12+d*1.5)+uRim*a*.35*pow(1.-N.z,2.); else col=a*(uKeyC*max(0.,dot(N,KEY))*.95+uFill+d*1.3)*nt.a+uKeyC*pow(max(0.,dot(N,H)),30.)*.22;
- col+=(a*.6+.12)*sp*.9+e*1.15+uFlash*(a+.35); o=vec4(safe(col)*t.a,t.a)*uAl; }`,
+ col+=(a*.6+.12)*sp*.9+e*1.15+uFlash*(a+.35); if(uDim<.99) col=mix(vec3(dot(col-e*1.15,vec3(.33))),col-e*1.15,.4)*uDim; o=vec4(safe(col)*t.a,t.a)*uAl; }`,
     partV: HEAD + `layout(location=0) in vec2 aQ; layout(location=1) in vec4 iA; layout(location=2) in vec4 iB; layout(location=3) in vec4 iC; layout(location=4) in vec4 iD;
 #define NL 14
 uniform vec4 uLP[NL]; uniform vec3 uLC[NL]; uniform vec3 uKeyC,uFill; uniform vec4 uCam; out vec2 vU; flat out vec4 vC; flat out vec4 vD;
@@ -2423,8 +2480,9 @@ void main(){ vec2 u=vec2(vU.x*uAs.x,(1.-vU.y))*1.; vec3 q=vec3(u*2.1,uSd); vec3 
  float a=pow(clamp((n-.40)*2.9,0.,1.),2.), b=pow(clamp((m-.43)*3.,0.,1.),2.), lane=smoothstep(.46,.64,du); float edge=pow(clamp(1.-abs(du-.50)*11.,0.,1.),2.); vec3 c=uBase*.8; c+=uA*a*(.38+.9*fine)*.62+uB*b*(.38+.8*fine)*.46; c+=(uA*1.2+uB*.5)*a*b*1.5; c*=1.-lane*.80; c+=mix(uA,vec3(1.,.9,.8),.35)*edge*a*.22;
  float gl=max(0.,1.-length((vU-vec2(-.06,1.08))*vec2(uAs.x,1.))/1.25); c+=mix(uA,vec3(1.,.92,.82),.55)*pow(gl,4.)*.42;
  for(int i=0;i<3;i++){ float sc=130.+float(i)*110.; vec2 g=u*sc, id=floor(g), f=fract(g)-.5; float h=hash(id+float(i)*31.); if(h>.978){ vec2 of=vec2(hash(id+3.),hash(id+7.))*.6-.3; float d=length(f-of); float br=pow(hash(id+11.),7.)*2.2+.13; vec3 tc=mix(vec3(1.,.75,.55),vec3(.65,.82,1.),hash(id+5.)); c+=tc*br*exp(-d*d*(70.-float(i)*10.))*(1.-lane*.6); } }
- float foc=length((vU-vec2(.42,.52))*vec2(1.1,1.)); c*=mix(.34,.80,smoothstep(.10,.75,foc)); o=vec4(max(c,0.),1.); }`,
+ float foc=length((vU-vec2(.42,.52))*vec2(1.1,1.)); c*=mix(.26,.62,smoothstep(.10,.75,foc)); o=vec4(max(c,0.),1.); }`,
     copyF: HEAD + `in vec2 vU; out vec4 o; uniform sampler2D uA; uniform vec4 uUV; uniform float uDim; void main(){ o=vec4(texture(uA,vU*uUV.zw+uUV.xy).rgb*uDim,1.); }`,
+    texF: HEAD + `in vec2 vU; out vec4 o; uniform sampler2D uA; void main(){ o=textureLod(uA,vU,0.); }`,
     planetF: HEAD + `in vec2 vU; out vec4 o; uniform vec3 uA,uB,uAir; uniform float uBand,uSd,uRing,uHot;
 void main(){ vec2 u=(vU-.5)*2.*1.35; u.y=-u.y; float r=length(u); const vec3 L=vec3(-.70,-.46,.42); vec4 c=vec4(0.);
  if(r<1.){ float z=sqrt(1.-r*r); vec3 N=vec3(u,z), n0=N; float t=.42; N.xy=vec2(N.x*cos(t)-N.y*sin(t),N.x*sin(t)+N.y*cos(t)); float sp=uT*.012; vec3 q=vec3(N.x*cos(sp)+N.z*sin(sp),N.y,-N.x*sin(sp)+N.z*cos(sp)); float h; if(uBand>.5){ vec3 w=vec3(fbm(q*3.+uSd),fbm(q*3.+uSd+9.),0.)-.5; h=fbm(vec3(q.x*.7,q.y*7.+w.x*2.2,q.z*.7)+uSd+w*.9); h=h*1.9-.45; float st=smoothstep(.16,.05,length((q-normalize(vec3(.3,.35,.85)))*vec3(1.,2.2,1.))); h=mix(h,1.1,st*.7); } else { h=fbm(q*2.3+uSd)*1.5-.25+(n3(q*17.+uSd)-.5)*.22; float cr=n3(q*7.+uSd*2.); h-=smoothstep(.72,.8,cr)*.35; }
@@ -2442,11 +2500,14 @@ void main(){ vec2 u=vU, px=vU*uRes; vec2 off=vec2(0.); for(int i=0;i<3;i++){ if(
  u-=off/uRes; vec3 c; float ca=length(off)*.35; if(ca>.4){ vec2 e=normalize(off)*ca/uRes; c=vec3(texture(uA,u+e).r,texture(uA,u).g,texture(uA,u-e).b); } else c=texture(uA,u).rgb; c+=texture(uBl,u).rgb*.34;
  vec2 q=vU-.5; c*=1.-dot(q,q)*uVg; c=sh(c); c=pow(max(c,0.),vec3(1./2.2)); c+=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5)-.5)/170.; o=vec4(c,1.); }`,
   };
-  function prog(v, f) {
-    const mk = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(o)); return o; };
-    const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, SRC[v])); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, SRC[f])); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
-    const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i), k = a.name.replace('[0]', ''); u[k] = gl.getUniformLocation(p, a.name); } return { p, u };
+  function prog(v, f) {   // start compiling; nothing waits for the result here
+    const mk = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; }, p = gl.createProgram(), a = mk(gl.VERTEX_SHADER, SRC[v]), b = mk(gl.FRAGMENT_SHADER, SRC[f]); gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p); return { p, u: {}, a, b, name: f };
   }
+  function finish(q) { if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) throw new Error(`${q.name}: ${gl.getShaderInfoLog(q.a) || ''} ${gl.getShaderInfoLog(q.b) || ''} ${gl.getProgramInfoLog(q.p) || ''}`.slice(0, 600)); const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS); for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(q.p, i); q.u[a.name.replace('[0]', '')] = gl.getUniformLocation(q.p, a.name); } }
+  X.poll = () => {   // called every frame while the shaders compile in the background
+    if (!X.loading) return; try { const list = Object.values(P); if (par && list.some(q => !gl.getProgramParameter(q.p, par.COMPLETION_STATUS_KHR))) return; if (!par && X.loading < list.length) { finish(list[X.loading - 1]); X.loading++; return; } if (par) list.forEach(finish); else finish(list[list.length - 1]); X.loading = 0; X.ready = true; if (X.want) X.set(X.want); } catch (e) { X.loading = 0; X.fail(e); gl = null; }
+  };
+  let par = null;
 
   // ---------------------------------------------------------------- meshes
   const h3 = (x, y, z, s) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 2147483629) + Math.imul(s, 1274126177)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -2492,24 +2553,29 @@ void main(){ vec2 u=vU, px=vU*uRes; vec2 off=vec2(0.); for(int i=0;i<3;i++){ if(
     gl = cv.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' }); if (!gl) return false; const dbg = gl.getExtension('WEBGL_debug_renderer_info'), name = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : ''; X.gpu = name;
     if (/swiftshader|llvmpipe|software|basic render/i.test(name) && !window.FORCE_GL) return false;   // no real graphics card: the painted version is faster
     X.hdr = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')); if (!X.hdr) return false; gl.getExtension('OES_texture_float_linear');
-    P = { rock: prog('rockV', 'rockF'), chunk: prog('chunkV', 'chunkF'), spr: prog('sprV', 'sprF'), part: prog('partV', 'partF'), beam: prog('beamV', 'beamF'), sky: prog('skyV', 'skyF'), copy: prog('skyV', 'copyF'), planet: prog('sprV', 'planetF'), down: prog('skyV', 'downF'), up: prog('skyV', 'upF'), post: prog('skyV', 'postF') };
+    par = gl.getExtension('KHR_parallel_shader_compile'); X.ready = false; X.loading = 1;
+    P = { ship: prog('shipV', 'shipF'), sh: prog('shV', 'shF'), tex: prog('sprV', 'texF'), rock: prog('rockV', 'rockF'), chunk: prog('chunkV', 'chunkF'), spr: prog('sprV', 'sprF'), part: prog('partV', 'partF'), beam: prog('beamV', 'beamF'), sky: prog('skyV', 'skyF'), copy: prog('skyV', 'copyF'), planet: prog('sprV', 'planetF'), down: prog('skyV', 'downF'), up: prog('skyV', 'upF'), post: prog('skyV', 'postF') };
     const N = 32, d = new Uint8Array(N * N * N); let r = 12345; for (let i = 0; i < d.length; i++) { r = (r * 16807) % 2147483647; d[i] = r / 2147483647 * 255; } tex = {}; tex.n3 = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, tex.n3); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, N, N, N, 0, gl.RED, gl.UNSIGNED_BYTE, d); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.REPEAT);
+    { const F = 64, B = new Float32Array(F * F * F), o = new Uint8Array(F * F * F * 4), at = (x, y, z) => B[((z & 63) << 12) | ((y & 63) << 6) | (x & 63)], sm = t => t * t * (3 - 2 * t);   // tileable layered noise, then its slope
+      for (let oc = 0, cells = 8, amp = 0.55; oc < 3; oc++, cells *= 2, amp *= 0.5) { const st = F / cells, v = (x, y, z) => d[(((z % cells) + oc * 5) & 31) * 1024 + (((y % cells) + oc * 11) & 31) * 32 + (((x % cells) + oc * 17) & 31)] / 255; for (let z = 0; z < F; z++) { const Z = Math.floor(z / st), w = sm(z / st - Z); for (let y = 0; y < F; y++) { const Y = Math.floor(y / st), q = sm(y / st - Y); for (let X0 = 0; X0 < cells; X0++) { const a = v(X0, Y, Z) * (1 - q) * (1 - w) + v(X0, Y + 1, Z) * q * (1 - w) + v(X0, Y, Z + 1) * (1 - q) * w + v(X0, Y + 1, Z + 1) * q * w, b = v(X0 + 1, Y, Z) * (1 - q) * (1 - w) + v(X0 + 1, Y + 1, Z) * q * (1 - w) + v(X0 + 1, Y, Z + 1) * (1 - q) * w + v(X0 + 1, Y + 1, Z + 1) * q * w; for (let i = 0; i < st; i++) B[(z << 12) | (y << 6) | (X0 * st + i)] += amp * (a + (b - a) * sm(i / st)); } } } }
+      let lo = 9, hi = -9; for (const q of B) { lo = Math.min(lo, q); hi = Math.max(hi, q); } for (let i = 0; i < B.length; i++) B[i] = clamp((B[i] - lo) / (hi - lo) * 1.1 - 0.05, 0, 1); for (let z = 0; z < F; z++) for (let y = 0; y < F; y++) for (let x = 0; x < F; x++) { const i = ((z << 12) | (y << 6) | x) * 4, e = p => clamp(p * 4 / 3 * 0.5 + 0.5, 0, 1) * 255; o[i] = at(x, y, z) * 255; o[i + 1] = e(at(x + 1, y, z) - at(x - 1, y, z)); o[i + 2] = e(at(x, y + 1, z) - at(x, y - 1, z)); o[i + 3] = e(at(x, y, z + 1) - at(x, y, z - 1)); }
+      tex.fb = gl.createTexture(); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, tex.fb); gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, F, F, F, 0, gl.RGBA, gl.UNSIGNED_BYTE, o); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.REPEAT); }
     const q = gl.createBuffer(), quad = gl.createVertexArray(); gl.bindVertexArray(quad); gl.bindBuffer(gl.ARRAY_BUFFER, q); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     const pv = gl.createVertexArray(), pb = gl.createBuffer(); gl.bindVertexArray(pv); gl.bindBuffer(gl.ARRAY_BUFFER, q); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, pb); for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(1 + i); gl.vertexAttribPointer(1 + i, 4, gl.FLOAT, false, 64, i * 16); gl.vertexAttribDivisor(1 + i, 1); } gl.bindVertexArray(null);
-    M = { quad, pv, pb, chunk: [0, 1, 2].map(chunkMesh) }; fbo = null; rockMeshes.length = 0; sprTex = new WeakMap(); skyKey = null; sky = null; return true;
+    M = { models: {}, quad, pv, pb, chunk: [0, 1, 2].map(chunkMesh) }; fbo = null; rockMeshes.length = 0; sprTex = new WeakMap(); skyKey = null; sky = null; planet = {}; X.shocks.length = 0; return true;
   }
   const target = (w, h, fmt, filter) => { const t = gl.createTexture(), f = gl.createFramebuffer(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, fmt, w, h); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); return { t, f, w, h }; };
   const drop = o => { if (o) { gl.deleteTexture(o.t); gl.deleteFramebuffer(o.f); } };
   function sizes() {
-    const w = Math.max(16, Math.round(canvas.width * X.res)), h = Math.max(16, Math.round(canvas.height * X.res)), ms = X.level > 1 ? Math.min(4, gl.getParameter(gl.MAX_SAMPLES)) : 0, k = `${w} ${h} ${ms}`; if (fbo && fbo.k === k) return; if (fbo) { drop(fbo.scene); fbo.mips.forEach(drop); gl.deleteFramebuffer(fbo.ms); gl.deleteRenderbuffer(fbo.rc); gl.deleteRenderbuffer(fbo.rd); }
+    const px = canvas.width * canvas.height, cap = Math.min(1, Math.sqrt((X.level > 1 ? 2.6e6 : 1.3e6) / px)) * X.res, w = Math.max(16, Math.round(canvas.width * cap)), h = Math.max(16, Math.round(canvas.height * cap)), ms = X.level > 1 ? Math.min(w * h > 1.5e6 ? 2 : 4, gl.getParameter(gl.MAX_SAMPLES)) : 0, k = `${w} ${h} ${ms}`; if (fbo && fbo.k === k) return; if (fbo) { drop(fbo.scene); fbo.mips.forEach(drop); gl.deleteFramebuffer(fbo.ms); gl.deleteRenderbuffer(fbo.rc); gl.deleteRenderbuffer(fbo.rd); }
     cv.width = w; cv.height = h; const F = gl.RGBA16F, scene = target(w, h, F, gl.LINEAR), mips = []; let mw = w, mh = h; for (let i = 0; i < 6 && mw > 24 && mh > 24; i++) { mw = Math.max(2, mw >> 1); mh = Math.max(2, mh >> 1); mips.push(target(mw, mh, F, gl.LINEAR)); }
     const msf = gl.createFramebuffer(), rc = gl.createRenderbuffer(), rd = gl.createRenderbuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, msf); gl.bindRenderbuffer(gl.RENDERBUFFER, rc); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, ms, F, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rc); gl.bindRenderbuffer(gl.RENDERBUFFER, rd); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, ms, gl.DEPTH_COMPONENT24, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rd);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('framebuffer'); fbo = { k, w, h, scene, mips, ms: msf, rc, rd };
   }
-  let sprTex = new WeakMap(), skyKey = null, sky = null; const rockMeshes = [];
-  function canvasTex(c, pre) { let t = sprTex.get(c); if (t) return t; t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!pre); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); sprTex.set(c, t); return t; }
+  let sprTex = new WeakMap(), skyKey = null, sky = null, planet = {}; const rockMeshes = [];
+  function canvasTex(c, pre) { gl.activeTexture(gl.TEXTURE1); let t = sprTex.get(c); if (t) return t; t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!pre); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); sprTex.set(c, t); return t; }
   const bindT = (unit, t, loc) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(loc, unit); };
-  function use(p) { gl.useProgram(p.p); if (p.u.uN3) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, tex.n3); gl.uniform1i(p.u.uN3, 0); } if (p.u.uT) gl.uniform1f(p.u.uT, G.time % 1000); if (p.u.uCam) gl.uniform4fv(p.u.uCam, X.camV); if (p.u.uLP) { gl.uniform4fv(p.u.uLP, LP); gl.uniform3fv(p.u.uLC, LC); } if (p.u.uKeyC) { const e = X.env; gl.uniform3fv(p.u.uKeyC, e.key); gl.uniform3fv(p.u.uFill, e.fill); if (p.u.uRim) gl.uniform3fv(p.u.uRim, e.rim); } return p.u; }
+  function use(p) { gl.useProgram(p.p); if (p.u.uN3) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, tex.n3); gl.uniform1i(p.u.uN3, 0); } if (p.u.uF) { gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, tex.fb); gl.uniform1i(p.u.uF, 4); } if (p.u.uT) gl.uniform1f(p.u.uT, G.time % 1000); if (p.u.uCam) gl.uniform4fv(p.u.uCam, X.camV); if (p.u.uLP) { gl.uniform4fv(p.u.uLP, LP); gl.uniform3fv(p.u.uLC, LC); } if (p.u.uKeyC) { const e = X.env; gl.uniform3fv(p.u.uKeyC, e.key); gl.uniform3fv(p.u.uFill, e.fill); if (p.u.uRim) gl.uniform3fv(p.u.uRim, e.rim); } if (p.u.uSM) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, noShadow()); gl.uniform1i(p.u.uSM, 5); gl.uniformMatrix3fv(p.u.uSB, false, SB); gl.uniform4f(p.u.uSC, 0, 0, 0, 0); } return p.u; }
   const LP = new Float32Array(56), LC = new Float32Array(42);
   const camVec = (cx, cy, z, sx, sy) => { const { scale: s, ox, oy, dpr } = view, W = canvas.width, H = canvas.height, k = z * s * dpr * 2; return [k / W, ((((1 - z) * cx + sx) * s + ox) * dpr) * 2 / W - 1, -k / H, 1 - ((((1 - z) * cy + sy) * s + oy) * dpr) * 2 / H]; };
   function env() { const s = sector(), a = linHex(s.neb[0]), b = linHex(s.neb[1]), g = linHex(s.glow), mix = (p, q, k) => p.map((v, i) => v + (q[i] - v) * k); return { key: mix([1, 0.95, 0.88], a, 0.10).map(v => v * 2.35), fill: mix(a, b, 0.6).map(v => v * 0.24 + 0.030), rim: g.map(v => v * 1.15), a, b, g }; }
@@ -2526,18 +2592,20 @@ void main(){ vec2 u=vU, px=vU*uRes; vec2 off=vec2(0.); for(int i=0;i<3;i++){ if(
     const g = state(a), d = toObj(g, x, y, 1), v0 = Math.acos(clamp(d[1], -1, 1)) / 3.14159 * 128, u0 = (Math.atan2(d[2], d[0]) / 6.28318 + 0.5) * 256, rv = Math.ceil(rad / 3.14159 * 128) + 1, st = Math.max(0.12, Math.sin(v0 / 128 * 3.14159)), ru = Math.min(128, Math.ceil(rad / 6.28318 * 256 / st) + 1);
     for (let j = -rv; j <= rv; j++) { const v = Math.round(v0) + j; if (v < 0 || v > 127) continue; for (let i = -ru; i <= ru; i++) { const u = (Math.round(u0) + i + 512) & 255, dv = (v - v0) / 128 * 3.14159, du = (Math.round(u0) + i - u0) / 256 * 6.28318 * st, q = 1 - Math.hypot(du, dv) / rad; if (q <= 0) continue; const k = v * 256 + u, e = q * q * (3 - 2 * q); g.dep[k] = Math.min(1, g.dep[k] + depth * e); g.heat[k] = Math.min(1, Math.max(g.heat[k], heat * e)); } } g.dirty = g.hot = true;
   }
-  function cool(g, dt) { if (!g.dirty && !g.hot) return; const f = Math.exp(-dt * 0.95); let hot = false; for (let i = 0; i < 32768; i++) { let h = g.heat[i]; if (h > 0.004) { h *= f; g.heat[i] = h; hot = true; } else if (h) g.heat[i] = h = 0; g.dmg[i * 2] = g.dep[i] * 255; g.dmg[i * 2 + 1] = h * 255; } g.hot = hot; g.dirty = true; }
+  function cool(g, dt, heal) { if (!g.dirty && !g.hot) return; if (heal) for (let i = 0; i < 32768; i++) g.dep[i] *= 0.985;   // the title rock mends itself
+     const f = Math.exp(-dt * 0.95); let hot = false; for (let i = 0; i < 32768; i++) { let h = g.heat[i]; if (h > 0.004) { h *= f; g.heat[i] = h; hot = true; } else if (h) g.heat[i] = h = 0; g.dmg[i * 2] = g.dep[i] * 255; g.dmg[i * 2 + 1] = h * 255; } g.hot = hot; g.dirty = true; }
   function mesh(a, lv) { const g = state(a); if (g.mesh && rockMeshes.includes(g)) return g.mesh; g.mesh = rockMesh(a, lv); g.dt = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, g.dt); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, 256, 128, 0, gl.RG, gl.UNSIGNED_BYTE, g.dmg); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); rockMeshes.push(g); while (rockMeshes.length > 4) free(rockMeshes.shift()); return g.mesh; }
   function free(g) { if (!g.mesh) return; gl.deleteVertexArray(g.mesh.vao); gl.deleteBuffer(g.mesh.vb); gl.deleteBuffer(g.mesh.ib); gl.deleteTexture(g.dt); g.mesh = null; }
-  function drawRock(u, a, x, y, s, lv, still) {
-    const g = state(a), m = mesh(a, lv); if (!still) { const dt = Math.min(0.1, Math.max(0, G.time - g.last)); g.last = G.time; g.ang += g.w * dt; if ((g.tick = (g.tick || 0) + dt) > 0.045) { cool(g, g.tick); g.tick = 0; } } const j = a.wobble > 0 ? Math.sin(G.time * 47) * 0.03 * a.wobble : 0; g.R = rotM(g.tilt + j, g.ang, j * 0.7);
+  const fogC = () => X.env.a.map((v, i) => v * 0.05 + X.env.b[i] * 0.035 + 0.006);
+  function drawRock(u, a, x, y, s, lv, still, fog) {
+    const g = state(a), m = mesh(a, lv); if (a.calm) { g.dirty = true; } if (!still) { const dt = Math.min(0.1, Math.max(0, G.time - g.last)); g.last = G.time; g.ang += g.w * dt; if ((g.tick = (g.tick || 0) + dt) > 0.045) { cool(g, g.tick, a.calm); g.tick = 0; } } const j = a.wobble > 0 ? Math.sin(G.time * 47) * 0.03 * a.wobble : 0; g.R = rotM(g.tilt + j, g.ang, j * 0.7);
     if (g.dirty) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, g.dt); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 128, gl.RG, gl.UNSIGNED_BYTE, g.dmg); g.dirty = false; } bindT(1, g.dt, u.uDmg);
-    gl.uniformMatrix3fv(u.uR, false, g.R); gl.uniform3f(u.uC, x, y, 0); gl.uniform1f(u.uS, s); gl.uniform1i(u.uM, MAT[a.type]); gl.uniform1f(u.uRich, a.rich ? 1 : 0); gl.uniform1f(u.uDam, 1 - a.hp / a.maxHp); gl.uniform1f(u.uFlash, a.flash * (S.settings.flash ? 0.9 : 0.25)); gl.uniform1f(u.uSd, (a.seed % 97) * 0.37); gl.uniform3fv(u.uImp, g.imp); gl.uniform1f(u.uSonic, still ? 0 : X.sonic || 0); gl.uniform3fv(u.uGlow, X.env.g); gl.uniform3fv(u.uHot, a.type === 'titan' ? X.env.g : a.type === 'icy' ? [0.5, 0.85, 1] : a.type === 'crystalline' ? [1, 0.2, 0.75] : a.type === 'treasure' ? [1, 0.6, 0.12] : [1, 0.33, 0.06]);
-    const sd = new Float32Array(136); g.seeds.forEach((d, i) => { sd.set(d, i * 4); sd[i * 4 + 3] = g.pop[i]; }); gl.uniform4fv(u.uSeed, sd); gl.uniform1i(u.uNS, g.seeds.length); gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_SHORT, 0);
+    gl.uniformMatrix3fv(u.uR, false, g.R); gl.uniform3f(u.uC, x, y, 0); gl.uniform1f(u.uS, s); gl.uniform1i(u.uM, MAT[a.type]); gl.uniform1f(u.uRich, a.rich ? 1 : 0); gl.uniform1f(u.uDam, 1 - a.hp / a.maxHp); gl.uniform1f(u.uFog, fog || 0); gl.uniform3fv(u.uFogC, fogC()); gl.uniform1f(u.uFlash, a.flash * (S.settings.flash ? 0.9 : 0.25)); gl.uniform1f(u.uSd, (a.seed % 97) * 0.37); gl.uniform3fv(u.uImp, g.imp); gl.uniform1f(u.uSonic, still ? 0 : X.sonic || 0); gl.uniform3fv(u.uGlow, X.env.g); gl.uniform3fv(u.uHot, a.type === 'titan' ? X.env.g : a.type === 'icy' ? [0.5, 0.85, 1] : a.type === 'crystalline' ? [1, 0.2, 0.75] : a.type === 'treasure' ? [1, 0.6, 0.12] : [1, 0.33, 0.06]);
+    gl.uniform4fv(u.uSeed, seedArr(g)); gl.uniform1i(u.uNS, g.seeds.length); gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_SHORT, 0);
   }
 
   // ---------------------------------------------------------------- one frame
-  X.begin = () => { X.spr.length = X.beams.length = X.parts.length = X.chunks.length = X.lights.length = X.rocks.length = 0; X.hz = null; X.cam = [0, 0, 1, 0, 0]; X.fresh = true; X.planetK = 1; };
+  X.begin = () => { X.spr.length = X.beams.length = X.parts.length = X.chunks.length = X.lights.length = X.rocks.length = X.models.length = 0; X.hz = null; X.cam = [0, 0, 1, 0, 0]; X.fresh = true; X.planetK = 1; };
   X.light = (x, y, z, r, c, k = 1) => { X.lights.push([x, y, z, r, c[0] * k, c[1] * k, c[2] * k]); };
   X.glow = (x, y, r, c, a = 1) => X.parts.push([x, y, r, r, 0, 0, 0, 0, c[0], c[1], c[2], a, 0, 0, 0, 0]);
   X.part = (kind, x, y, w, h, rot, c, a, p = 0) => X.parts.push([x, y, w, h, rot, 0, 0, 0, c[0], c[1], c[2], a, kind, p, 0, 0]);
@@ -2548,47 +2616,199 @@ void main(){ vec2 u=vU, px=vU*uRes; vec2 off=vec2(0.); for(int i=0;i<3;i++){ if(
   function beams(layer) { let u = null; for (const b of X.beams) { if (b.layer !== layer) continue; if (!u) { u = use(P.beam); gl.bindVertexArray(M.quad); } gl.uniform4fv(u.uAB, b.ab); gl.uniform3fv(u.uW, b.w); gl.uniform1i(u.uKd, b.kind); gl.uniform4f(u.uCol, b.c[0], b.c[1], b.c[2], b.a); gl.uniform2f(u.uX, b.id, Math.max(0.01, b.w[2])); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); } }
   function sprites(layer) {
     let u = null; for (const s of X.spr) { if ((s.layer || 0) !== layer) continue; if (!u) { u = use(P.spr); } const q = ShipArt.get(s.key, s.paint), baked = !s.live; bindT(1, canvasTex(baked ? q.cv : q.alb, true), u.uA); bindT(2, canvasTex(q.nrm), u.uNm); bindT(3, canvasTex(q.emi), u.uE); gl.bindVertexArray(M.quad);
-      gl.uniform4f(u.uBox, q.x0, q.y0, q.w, q.h); gl.uniform4f(u.uPos, s.x, s.y, 20, s.rot || 0); gl.uniform2f(u.uSc, s.sc * (s.flip || 1), s.sc); gl.uniform1f(u.uBaked, baked ? 1 : 0); gl.uniform1f(u.uRot, s.rot || 0); gl.uniform1f(u.uFlash, s.flash || 0); gl.uniform1f(u.uAl, s.al ?? 1); gl.uniform3fv(u.uTint, X.env.key.map(v => 0.35 + v * 0.29)); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+      gl.uniform4f(u.uBox, q.x0, q.y0, q.w, q.h); gl.uniform4f(u.uPos, s.x, s.y, 20, s.rot || 0); gl.uniform2f(u.uSc, s.sc * (s.flip || 1), s.sc); gl.uniform1f(u.uBaked, baked ? 1 : 0); gl.uniform1f(u.uRot, s.rot || 0); gl.uniform1f(u.uFlash, s.flash || 0); gl.uniform1f(u.uDim, s.dim || 1); gl.uniform1f(u.uAl, s.al ?? 1); gl.uniform3fv(u.uTint, X.env.key.map(v => 0.35 + v * 0.29)); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
   }
-  function chunks(far) { const u = use(P.chunk); gl.uniform3fv(u.uGlow, X.env.g); gl.uniform3fv(u.uFogC, X.env.a.map((v, i) => v * 0.05 + X.env.b[i] * 0.035 + 0.006)); M.chunk.forEach((m, k) => { const l = X.chunks.filter(c => (c[11] > 1) === far && Math.floor(Math.abs(c[9]) * 7.3) % 3 === k); if (!l.length) return; const d = new Float32Array(l.length * 16); l.forEach((p, i) => d.set(p, i * 16)); gl.bindBuffer(gl.ARRAY_BUFFER, m.inst); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STREAM_DRAW); gl.bindVertexArray(m.vao); gl.drawElementsInstanced(gl.TRIANGLES, m.n, gl.UNSIGNED_SHORT, 0, l.length); }); }
+  function chunks(far) { const u = use(P.chunk); gl.uniform3fv(u.uGlow, X.env.g); gl.uniform3fv(u.uFogC, fogC()); M.chunk.forEach((m, k) => { const l = X.chunks.filter(c => (c[11] > 1) === far && Math.floor(Math.abs(c[9]) * 7.3) % 3 === k); if (!l.length) return; const d = new Float32Array(l.length * 16); l.forEach((p, i) => d.set(p, i * 16)); gl.bindBuffer(gl.ARRAY_BUFFER, m.inst); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STREAM_DRAW); gl.bindVertexArray(m.vao); gl.drawElementsInstanced(gl.TRIANGLES, m.n, gl.UNSIGNED_SHORT, 0, l.length); }); }
   const full = () => { gl.bindVertexArray(M.quad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); };
   function skyTex() {
     const W = Math.min(1920, Math.round(canvas.width * 0.9)), H = Math.round(W * canvas.height / canvas.width), k = `${sector().id} ${W} ${H}`; if (skyKey === k) return; drop(sky); sky = target(W, H, gl.RGBA16F, gl.LINEAR); skyKey = k; gl.viewport(0, 0, W, H); gl.disable(gl.BLEND); const s = sector(), u = use(P.sky); gl.uniform3fv(u.uA, linHex(s.neb[0])); gl.uniform3fv(u.uB, linHex(s.neb[1])); gl.uniform3fv(u.uBase, linHex(s.base)); gl.uniform2f(u.uAs, W / H, 1); gl.uniform1f(u.uSd, s.seed * 0.71); full();
   }
   X.draw = () => {
     X.env = env(); sizes(); skyTex(); X.lights.sort((a, b) => (b[4] + b[5] + b[6]) * b[3] - (a[4] + a[5] + a[6]) * a[3]); LP.fill(0); X.lights.slice(0, 14).forEach((l, i) => { LP.set(l.slice(0, 4), i * 4); LC.set(l.slice(4), i * 3); });
+    X.camV = [1, 0, 1, 0]; const own = X.models.filter(m => m.group), rest = X.models.filter(m => !m.group && !m.far), big = X.rocks[0]; let smS = null, smR = null;
+    if (own.length) { const h = own[0]; smS = castShadows('s', [h.x + (h.key === 3 ? -58 * h.s : 0), h.y, 0], h.s * [105, 115, 185, 325][h.key], own.map(m => { const q = model(m.key); return [q.vao, q.n, false, m.R, [m.x, m.y, m.z], m.s]; })); }
+    if (big && X.level > 1) { const g = state(big.a), q = mesh(big.a, 5); smR = castShadows('r', [big.x, big.y, 0], big.s * 1.5, [[q.vao, q.n, true, g.R, [big.x, big.y, 0], big.s, g]]); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.ms); gl.viewport(0, 0, fbo.w, fbo.h); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.depthMask(true); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.depthMask(false);
     let u = use(P.copy); bindT(1, sky.t, u.uA); gl.uniform4f(u.uUV, 0.015 + Math.sin(G.time * 0.03) * 0.012, 0.015, 0.97, 0.97); gl.uniform1f(u.uDim, 1); full(); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    const s = sector(), p = s.planet, W = TUNING.W, H = TUNING.H, z = p.size * Math.min(1.5 * H, Math.max(W, H * 0.9)) * 0.4065 * 1.12; X.camV = camVec(0, 0, 1, 0, 0); part(X.back || []); u = use(P.planet); gl.uniform4f(u.uBox, -1.35, -1.35, 2.7, 2.7); gl.uniform4f(u.uPos, p.x * W, p.y * H, 0, 0); gl.uniform2f(u.uSc, z, z); gl.uniform3fv(u.uA, linHex(p.a)); gl.uniform3fv(u.uB, linHex(p.b)); gl.uniform3fv(u.uAir, linHex(p.air)); gl.uniform1f(u.uBand, p.bands ? 1 : 0); gl.uniform1f(u.uSd, s.seed); gl.uniform1f(u.uRing, s.id === 'giants' || s.id === 'rust' ? 1 : 0); gl.uniform1f(u.uHot, s.id === 'ember' ? 1 : 0); full();
+    const s = sector(), p = s.planet, W = TUNING.W, H = TUNING.H, z = p.size * Math.min(1.5 * H, Math.max(W, H * 0.9)) * 0.4065 * 1.12; X.camV = camVec(0, 0, 1, 0, 0); part(X.back || []); { const N = Math.min(1024, Math.max(128, Math.round(z * 2.7 * view.scale * view.dpr))), k = `${s.id} ${N}`; if (planet.k !== k || (planet.n = (planet.n || 0) + 1) > 9) { if (planet.k !== k) { drop(planet.t); planet.t = target(N, N, gl.RGBA16F, gl.LINEAR); planet.k = k; } planet.n = 0;   // it turns slowly, so repaint it a few times a second
+        const c0 = X.camV; X.camV = [2 / 2.7, 0, 2 / 2.7, 0]; gl.bindFramebuffer(gl.FRAMEBUFFER, planet.t.f); gl.viewport(0, 0, N, N); gl.disable(gl.BLEND); u = use(P.planet); gl.uniform4f(u.uBox, -1.35, -1.35, 2.7, 2.7); gl.uniform4f(u.uPos, 0, 0, 0, 0); gl.uniform2f(u.uSc, 1, 1); gl.uniform3fv(u.uA, linHex(p.a)); gl.uniform3fv(u.uB, linHex(p.b)); gl.uniform3fv(u.uAir, linHex(p.air)); gl.uniform1f(u.uBand, p.bands ? 1 : 0); gl.uniform1f(u.uSd, s.seed); gl.uniform1f(u.uRing, s.id === 'giants' || s.id === 'rust' ? 1 : 0); gl.uniform1f(u.uHot, s.id === 'ember' ? 1 : 0); full(); X.camV = c0; gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.ms); gl.viewport(0, 0, fbo.w, fbo.h); gl.enable(gl.BLEND); }
+      u = use(P.tex); bindT(1, planet.t.t, u.uA); gl.uniform4f(u.uBox, -1.35, -1.35, 2.7, 2.7); gl.uniform4f(u.uPos, p.x * W, p.y * H, 0, 0); gl.uniform2f(u.uSc, z, z); full(); } gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); { const q = X.models.filter(m => m.far); if (q.length) { models(q, null); X.models = X.models.filter(m => !m.far); } } gl.enable(gl.BLEND);
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); chunks(true); gl.clear(gl.DEPTH_BUFFER_BIT);
     X.camV = camVec(...X.cam); gl.enable(gl.BLEND); gl.depthMask(false); gl.disable(gl.DEPTH_TEST); part(X.parts.filter(q => q[15] === 1)); beams(-1); gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
-    if (X.rocks.length) { u = use(P.rock); for (const r of X.rocks) drawRock(u, r.a, r.x, r.y, r.s, X.level > 1 ? 5 : 4); } chunks(false);
+    if (X.rocks.length) { u = use(P.rock); useShadow(u, smR); for (const r of X.rocks) drawRock(u, r.a, r.x, r.y, r.s, X.level > 1 ? 5 : 4, false, r.fog); } chunks(false); models(own, smS); models(rest, null);
     gl.depthMask(false); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); sprites(-1); beams(0); part(X.parts.filter(q => q[12] === 1 && q[15] !== 1)); sprites(0); beams(1); sprites(1); part(X.parts.filter(q => q[12] !== 1 && q[15] !== 1)); beams(2);
     gl.disable(gl.BLEND); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo.ms); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fbo.scene.f); gl.blitFramebuffer(0, 0, fbo.w, fbo.h, 0, 0, fbo.w, fbo.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     let src = fbo.scene; u = use(P.down); fbo.mips.forEach((m, i) => { gl.bindFramebuffer(gl.FRAMEBUFFER, m.f); gl.viewport(0, 0, m.w, m.h); bindT(1, src.t, u.uA); gl.uniform2f(u.uPx, 1 / src.w, 1 / src.h); gl.uniform1f(u.uFirst, i ? 0 : 1); full(); src = m; });
     u = use(P.up); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); for (let i = fbo.mips.length - 1; i > 0; i--) { const m = fbo.mips[i - 1], q = fbo.mips[i]; gl.bindFramebuffer(gl.FRAMEBUFFER, m.f); gl.viewport(0, 0, m.w, m.h); bindT(1, q.t, u.uA); gl.uniform2f(u.uPx, 1 / q.w, 1 / q.h); gl.uniform1f(u.uK, 0.82); full(); } gl.disable(gl.BLEND);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, fbo.w, fbo.h); u = use(P.post); bindT(1, fbo.scene.t, u.uA); bindT(2, fbo.mips[0].t, u.uBl); gl.uniform2f(u.uRes, fbo.w, fbo.h); gl.uniform1f(u.uVg, 0.55); const toPx = (x, y) => [((x * X.camV[0] + X.camV[1]) * 0.5 + 0.5) * fbo.w, ((y * X.camV[2] + X.camV[3]) * 0.5 + 0.5) * fbo.h], un = X.camV[0] * 0.5 * fbo.w, sh = new Float32Array(12); X.shocks = X.shocks.filter(q => q.t < q.d); X.shocks.slice(-3).forEach((q, i) => { const k = q.t / q.d, c = toPx(q.x, q.y); sh.set([c[0], c[1], (q.r0 + (q.r1 - q.r0) * easeOut(k)) * un, (1 - k) * q.k * un * (S.settings.shake ? 1 : 0.25)], i * 4); }); gl.uniform4fv(u.uSh, sh); if (X.hz) { const c = toPx(X.hz[0], X.hz[1]); gl.uniform4f(u.uHz, c[0], c[1], X.hz[2] * un, X.hz[3] * un); } else gl.uniform4f(u.uHz, 0, 0, 1, 0); full();
   };
+  // ---------------------------------------------------------------- shadows and ship models
+  const SB = (() => { const n = v => { const l = Math.hypot(...v); return v.map(q => q / l); }, L = n([-0.56, -0.60, 0.57]), r = n([L[2], 0, -L[0]]), u = [L[1] * r[2] - L[2] * r[1], L[2] * r[0] - L[0] * r[2], L[0] * r[1] - L[1] * r[0]]; return new Float32Array([...r, ...u, ...L]); })();
+  function depthTex(n) { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, n, n); for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL); return t; }
+  const noShadow = () => M.noSh || (M.noSh = depthTex(1));   // a shadow sampler must always see a depth texture, even when unused
+  function shadowMap(k) { const m = M['sm' + k]; if (m) return m; const t = depthTex(1024), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0); gl.drawBuffers([gl.NONE]); return (M['sm' + k] = { t, f }); }
+  function castShadows(k, C, ext, list) {   // list of [vao, count, indexed, R, position, scale, rock state]
+    const m = shadowMap(k); gl.bindFramebuffer(gl.FRAMEBUFFER, m.f); gl.viewport(0, 0, 1024, 1024); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.clear(gl.DEPTH_BUFFER_BIT); const u = use(P.sh); gl.uniformMatrix3fv(u.uSB, false, SB); gl.uniform1f(u.uExt, ext);
+    for (const [vao, n, idx, R, p, s, g] of list) { gl.uniformMatrix3fv(u.uR, false, R); gl.uniform3f(u.uC, p[0] - C[0], p[1] - C[1], p[2] - C[2]); gl.uniform1f(u.uS, s); gl.uniform1i(u.uNS, g ? g.seeds.length : 0); if (g) gl.uniform4fv(u.uSeed, seedArr(g)); gl.bindVertexArray(vao); if (idx) gl.drawElements(gl.TRIANGLES, n, gl.UNSIGNED_SHORT, 0); else gl.drawArrays(gl.TRIANGLES, 0, n); } return { t: m.t, C, ext };
+  }
+  const useShadow = (u, m) => { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, m ? m.t : noShadow()); gl.uniform4f(u.uSC, ...(m ? [...m.C, m.ext] : [0, 0, 0, 0])); };
+  const seedArr = g => { const sd = new Float32Array(136); g.seeds.forEach((d, i) => { sd.set(d, i * 4); sd[i * 4 + 3] = g.pop[i]; }); return sd; };
+  function model(k) { const c = M.models[k]; if (c) return c; const d = Fleet.data(k), vao = gl.createVertexArray(), vb = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW); [[0, 3, 0], [1, 3, 12], [2, 4, 24]].forEach(([l, n, o]) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 40, o); }); gl.bindVertexArray(null); return (M.models[k] = { vao, n: d.length / 10 }); }
+  function decalTex() { if (M.dec && M.decFont === (document.fonts ? document.fonts.size : 0)) return M.dec; const c = document.createElement('canvas'); c.width = 512; c.height = 1024; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle'; Fleet.decals.forEach((t, i) => { x.font = `800 ${t.length > 2 ? 118 : 138}px ${STENCIL}`; const w = x.measureText(t).width; x.save(); x.translate(256, i * 128 + 68); x.scale(t.length > 2 ? Math.min(1.5, 500 / w) : 2.2, 1); x.fillText(t, 0, 0); x.restore(); }); M.decFont = document.fonts ? document.fonts.size : 0; return (M.dec = canvasTex(c, true)); }
+  const palCache = {}, palette = id => palCache[id] || (palCache[id] = (() => { const p = PAINTS.find(q => q.id === id) || PAINTS[0]; return new Float32Array([...linHex(p.A), ...linHex(p.B).map(v => v * 0.8), ...linHex(p.C).map(v => v * 0.9), ...linHex(p.D).map(v => v * 0.75)]); })());
+  X.matrix = (tilt, roll = 0, yaw = 0) => { const [a, b, c, d, e, f] = [Math.cos(tilt), Math.sin(tilt), Math.cos(roll), Math.sin(roll), Math.cos(yaw), Math.sin(yaw)], col = (x, y, z) => { const x1 = x * e - y * f, y1 = x * f + y * e, x2 = x1 * c + z * d, z2 = -x1 * d + z * c; return [x2, y1 * a - z2 * b, y1 * b + z2 * a]; }; return [...col(1, 0, 0), ...col(0, 1, 0), ...col(0, 0, 1)]; };
+  X.apply = (R, p) => [R[0] * p[0] + R[3] * p[1] + R[6] * p[2], R[1] * p[0] + R[4] * p[1] + R[7] * p[2], R[2] * p[0] + R[5] * p[1] + R[8] * p[2]];
+  X.aim = (R, ang) => { const f = [Math.cos(ang), Math.sin(ang), 0], n = [R[6], R[7], R[8]], k = n[0] * f[0] + n[1] * f[1], u0 = [n[0] - f[0] * k, n[1] - f[1] * k, n[2]], l = Math.hypot(...u0) || 1, u = u0.map(v => v / l), y = f.map(v => -v); return [y[1] * u[2] - y[2] * u[1], y[2] * u[0] - y[0] * u[2], y[0] * u[1] - y[1] * u[0], ...y, ...u]; };   // a gun that points along `ang` on screen and stands on the deck
+  X.model = (key, R, x, y, z, s, o = {}) => X.models.push({ key, R, x, y, z, s, ...o });
+  function models(list, sm, pic) {
+    if (!list.length) return; const u = use(P.ship); useShadow(u, sm); bindT(1, decalTex(), u.uDec); gl.uniform3fv(u.uNa, X.env.a); gl.uniform3fv(u.uNb, X.env.b); gl.uniform1f(u.uPic, pic ? 1 : 0);
+    for (const m of list) { const q = model(m.key); gl.uniformMatrix3fv(u.uR, false, m.R); gl.uniform3f(u.uC, m.x, m.y, m.z); gl.uniform1f(u.uS, m.s); gl.uniform3fv(u.uPal, palette(m.paint || S.settings.paint || 'guild')); gl.uniform3fv(u.uTool, m.tool || [0.2, 0.8, 1]); gl.uniform3fv(u.uEng, m.eng || [0.6, 1.4, 3]); gl.uniform1f(u.uFlash, m.flash || 0); gl.uniform1f(u.uDim, m.dim || 1); gl.bindVertexArray(q.vao); gl.drawArrays(gl.TRIANGLES, 0, q.n); }
+  }
+  // A picture of a whole ship for the hangar and the shop, covering Fleet.box[tier]
+  const pics = {};
+  X.shipPic = (t, paint) => {
+    paint = paint || S.settings.paint || 'guild'; const k = t + paint + (document.fonts ? document.fonts.size : 0); if (pics[k]) return pics[k]; const [x0, y0, x1, y1] = Fleet.box[t], q = Math.min(5, 1900 / (x1 - x0)), W = Math.round((x1 - x0) * q), H = Math.round((y1 - y0) * q), old = [X.camV, X.env], R = X.matrix(Fleet.TILT), list = X.parts3(t, R, 0, 0, 1, paint); X.env = { key: [2.25, 2.12, 1.98], fill: [0.075, 0.085, 0.105], rim: [0.35, 0.55, 0.75], a: [0.30, 0.34, 0.42], b: [0.08, 0.11, 0.18], g: [0.4, 0.6, 0.8] };   // the same studio light in every sector
+    LP.fill(0); const sm = castShadows('p', [(x0 + x1) / 2, 0, 0], (x1 - x0) * 0.62, list.map(m => { const g = model(m.key); return [g.vao, g.n, false, m.R, [m.x, m.y, m.z], m.s]; }));
+    const f = target(W, H, gl.RGBA8, gl.LINEAR), rd = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rd); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, W, H); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rd); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); X.camV = [2 / (x1 - x0), -(x1 + x0) / (x1 - x0), 2 / (y1 - y0), -(y1 + y0) / (y1 - y0)]; models(list, sm, true);
+    const px = new Uint8ClampedArray(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(px.buffer)); drop(f); gl.deleteRenderbuffer(rd); const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').putImageData(new ImageData(px, W, H), 0, 0); [X.camV, X.env] = old; return (pics[k] = c);
+  };
+  // The hull with its guns and dish. aims = one screen angle per gun (default: straight up)
+  X.parts3 = (t, R, x, y, k, paint, o = {}) => {
+    const out = [{ key: t, R, x, y, z: 0, s: k, paint, eng: o.eng, flash: o.flash }], mt = Fleet.MOUNT[t], gs = [1, 1.02, 1.12, 1.2][t] * (o.gun || 1); mt.guns.forEach((p, i) => { const w = X.apply(R, p); out.push({ key: 'g_' + (o.toolId || 'drill'), R: X.aim(R, o.aims ? o.aims[i] : -1.5708), x: x + w[0] * k, y: y + w[1] * k, z: w[2] * k, s: k * gs * (o.pop || 1), paint, tool: o.tool, flash: o.flash }); if ((o.toolId || 'drill') === 'drill' && !o.noBit) { const A = out[out.length - 1], q = X.apply(A.R, [0, -52, 4]); out.push({ key: 'bit', R: A.R, x: A.x + q[0] * A.s, y: A.y + q[1] * A.s, z: A.z + q[2] * A.s, s: A.s * 0.85, paint, eng: o.eng }); } }); const d = X.apply(R, mt.dish); out.push({ key: 'dish', R: mulY(R, o.spin || 0), x: x + d[0] * k, y: y + d[1] * k, z: d[2] * k, s: k * [0.8, 0.85, 1, 1.5][t] * (o.dish || 1), paint, tool: o.scan }); return out;
+  };
+  X.twist = (R, a) => { const c = Math.cos(a), s = Math.sin(a), m = [c, 0, s, 0, 1, 0, -s, 0, c], o = []; for (let j = 0; j < 3; j++) o.push(...X.apply(R, m.slice(j * 3, j * 3 + 3))); return o; };
+  const mulY = (R, a) => { const c = Math.cos(a), s = Math.sin(a), m = [c, s, 0, -s, c, 0, 0, 0, 1], o = []; for (let j = 0; j < 3; j++) o.push(...X.apply(R, m.slice(j * 3, j * 3 + 3))); return o; };
+
   // A small picture of a rock for the interface, rendered with the same material
   const thumbQ = [];
   X.thumb = a => { if (a.th) return a.th; if (!thumbQ.includes(a)) thumbQ.push(a); return null; };
   X.thumbs = () => {
-    const a = thumbQ.shift(); if (!a) return; const N = 112, e = X.env || env(), old = X.camV; X.env = e; if (!M.th) M.th = { ...target(N, N, gl.RGBA8, gl.LINEAR), rd: gl.createRenderbuffer() }; gl.bindFramebuffer(gl.FRAMEBUFFER, M.th.f); if (!M.th.ok) { gl.bindRenderbuffer(gl.RENDERBUFFER, M.th.rd); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, N, N); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, M.th.rd); M.th.ok = true; }
-    gl.viewport(0, 0, N, N); gl.depthMask(true); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); X.camV = [1 / 62, 0, 1 / 62, 0]; LP.fill(0); const u = use(P.rock), b = { ...a, g3: null, hp: 1, maxHp: 1, flash: 0, wobble: 0 }; drawRock(u, b, 0, 0, 50, 4, true); const px = new Uint8Array(N * N * 4); gl.readPixels(0, 0, N, N, gl.RGBA, gl.UNSIGNED_BYTE, px); const g = b.g3, i = rockMeshes.indexOf(g); if (i >= 0) rockMeshes.splice(i, 1); free(g);
+    const a = thumbQ.shift(); if (!a) return; const N = 112, e = X.env || env(), old = X.camV; X.env = e; if (!M.th) M.th = { ...target(N, N, gl.RGBA8, gl.LINEAR), rd: gl.createRenderbuffer() }; const b = { ...a, g3: null, hp: 1, maxHp: 1, flash: 0, wobble: 0 }; state(b); mesh(b, 4); gl.bindFramebuffer(gl.FRAMEBUFFER, M.th.f); if (!M.th.ok) { gl.bindRenderbuffer(gl.RENDERBUFFER, M.th.rd); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, N, N); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, M.th.rd); M.th.ok = true; }
+    gl.viewport(0, 0, N, N); gl.depthMask(true); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); X.camV = [1 / 62, 0, 1 / 62, 0]; LP.fill(0); const u = use(P.rock); drawRock(u, b, 0, 0, 50, 4, true); const px = new Uint8Array(N * N * 4); gl.readPixels(0, 0, N, N, gl.RGBA, gl.UNSIGNED_BYTE, px); const g = b.g3, i = rockMeshes.indexOf(g); if (i >= 0) rockMeshes.splice(i, 1); free(g);
     for (let i = 0; i < px.length; i += 4) for (let q = 0; q < 3; q++) px[i + q] = Math.pow(px[i + q] / 255, 1 / 2.2) * 255; const c = document.createElement('canvas'); c.width = c.height = N; c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px.buffer), N, N), 0, 0); a.th = c; X.camV = old;
   };
 
   // ---------------------------------------------------------------- hooks used by the game
   X.stamp = stamp; X.state = state; X.toWorldDir = toWorldDir; X.MAT = MAT; X.col = col; X.linHex = linHex; X.toObj = toObj;
   X.shock = (x, y, r0, r1, k, d) => X.shocks.push({ x, y, r0, r1, k, d, t: 0 });
+  X.resetPics = () => { for (const k in pics) delete pics[k]; };
   X.tick = dt => { for (const s of X.shocks) s.t += dt; };
   X.set = want => {   // 2 full, 1 light, 0 painted
+    X.want = want;
     if (!want) { X.on = false; if (cv) cv.style.display = 'none'; return; } if (!gl && tried) { X.on = false; return; }
-    try { if (!gl) { if (!init()) { gl = null; X.on = false; if (cv) cv.style.display = 'none'; return; } cv.addEventListener('webglcontextlost', e => { e.preventDefault(); X.on = false; cv.style.display = 'none'; }); cv.addEventListener('webglcontextrestored', () => { try { if (init()) X.set(S.settings.gfx ?? 2); } catch (e) { X.on = false; } }); } X.level = want; X.on = true; cv.style.display = 'block'; bg.key = null; } catch (e) { console.warn('Lit graphics unavailable:', e.message); X.err = e.message; gl = null; X.on = false; if (cv) cv.style.display = 'none'; }
+    try { if (!gl) { if (!init()) { gl = null; X.on = false; if (cv) cv.style.display = 'none'; return; } cv.addEventListener('webglcontextlost', e => { e.preventDefault(); X.on = false; cv.style.display = 'none'; }); cv.addEventListener('webglcontextrestored', () => { try { X.ready = false; if (init()) X.set(S.settings.gfx ?? 2); } catch (e) { X.on = false; } }); } X.level = want; if (!X.ready) { X.on = false; return; } X.on = true; cv.style.display = 'block'; bg.key = null; } catch (e) { console.warn('Lit graphics unavailable:', e.message); X.err = e.message; gl = null; X.on = false; if (cv) cv.style.display = 'none'; }
   };
-  X.fail = e => { console.warn('Lit graphics stopped:', e.message); X.err = e.message; X.on = false; if (cv) cv.style.display = 'none'; };
+  X.fail = e => { if (gl && gl.isContextLost()) { X.on = false; return; }   // a driver reset is not a fault: wait for it to come back
+    console.warn('Lit graphics stopped:', e.message); X.err = e.message; X.on = false; if (cv) cv.style.display = 'none'; };
   X.usable = () => !!gl;
   return X;
+})();
+
+// =====================================================================
+// The Guild fleet in 3D. Ship units: x right, y down, z up towards the viewer. Built once per hull, then lit live.
+// Materials: 0 paint, 1 steel, 2 light steel, 3 dark, 4 rubber, 5 glass, 6 windows, 7 engine core, 8 hazard, 9 ore, 10 red lamp, 11 green lamp, 12 warm lamp, 13 decal, 14 tool light
+// =====================================================================
+const Fleet = (() => {
+  let V = [], sd = 1; const rnd = () => ((sd = (sd * 16807) % 2147483647) - 1) / 2147483646, r2 = (a, b) => a + rnd() * (b - a);
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], nrm = a => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const put = (p, n, m, ao, s, w) => V.push(p[0], p[1], p[2], n[0], n[1], n[2], m, ao, s, w);
+  function tri(a, b, c, out, m, aos, s, w = 0) { let n = nrm(cross(sub(b, a), sub(c, a))); if (dot(n, out) < 0) n = n.map(v => -v); [a, b, c].forEach((p, i) => put(p, n, m, aos[i], s, w)); }
+  function quad(a, b, c, d, out, m, aos, s, w = 0) { tri(a, b, c, out, m, [aos[0], aos[1], aos[2]], s, w); tri(a, c, d, out, m, [aos[0], aos[2], aos[3]], s, w); }
+  function inset(P, d) { const n = P.length, area = P.reduce((v, p, i) => { const q = P[(i + 1) % n]; return v + p[0] * q[1] - q[0] * p[1]; }, 0), sg = area > 0 ? 1 : -1; return P.map((p, i) => { const a = P[(i + n - 1) % n], b = P[(i + 1) % n], u = nrm([p[0] - a[0], p[1] - a[1], 0]), v = nrm([b[0] - p[0], b[1] - p[1], 0]), n1 = [-u[1] * sg, u[0] * sg], n2 = [-v[1] * sg, v[0] * sg], k = 1 + n1[0] * n2[0] + n1[1] * n2[1], q = d / Math.max(0.35, k); return [p[0] + (n1[0] + n2[0]) * q, p[1] + (n1[1] + n2[1]) * q]; }); }
+  function prism(P, z0, z1, m, { bev = 1.4, top = m, side = m, ao = 0.5 } = {}) {   // a plate or block with a worn, chamfered top edge
+    const s = rnd() * 50, Q = inset(P, bev), n = P.length, zb = z1 - bev * 0.8, cx = P.reduce((v, p) => v + p[0], 0) / n, cy = P.reduce((v, p) => v + p[1], 0) / n;
+    P.forEach((p, i) => { const q = P[(i + 1) % n], out = [(p[1] - q[1]), (q[0] - p[0]), 0], o = dot(out, [(p[0] + q[0]) / 2 - cx, (p[1] + q[1]) / 2 - cy, 0]) < 0 ? out.map(v => -v) : out, a = Q[i], b = Q[(i + 1) % n]; quad([p[0], p[1], z0], [q[0], q[1], z0], [q[0], q[1], zb], [p[0], p[1], zb], o, side, [ao, ao, 1, 1], s, 0); quad([p[0], p[1], zb], [q[0], q[1], zb], [b[0], b[1], z1], [a[0], a[1], z1], [o[0], o[1], Math.hypot(o[0], o[1])], top, [1, 1, 1, 1], s, 1); });
+    for (let i = 0; i < n; i++) tri([cx, cy, z1], [...Q[i], z1], [...Q[(i + 1) % n], z1], [0, 0, 1], top, [1, 1, 1], s, 0);
+  }
+  const rect = (x, y, w, h, c = 0) => { const a = w / 2, b = h / 2; return c ? [[x - a + c, y - b], [x + a - c, y - b], [x + a, y - b + c], [x + a, y + b - c], [x + a - c, y + b], [x - a + c, y + b], [x - a, y + b - c], [x - a, y - b + c]] : [[x - a, y - b], [x + a, y - b], [x + a, y + b], [x - a, y + b]]; };
+  const box = (x, y, w, h, z0, z1, m, o = {}) => prism(rect(x, y, w, h, o.c || 0), z0, z1, m, { bev: Math.min(1.2, w * 0.2, h * 0.2, (z1 - z0) * 0.4), ...o });
+  function cyl(a, b, ra, rb, m, { seg = 18, cap0 = true, cap1 = true, wear = 0, ao = 0.85 } = {}) {
+    const s = rnd() * 50, d = nrm(sub(b, a)), u = nrm(cross(Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], d)), v = cross(d, u), at = (c, r, t) => [0, 1, 2].map(i => c[i] + (u[i] * Math.cos(t) + v[i] * Math.sin(t)) * r), nn = t => [0, 1, 2].map(i => u[i] * Math.cos(t) + v[i] * Math.sin(t));
+    for (let i = 0; i < seg; i++) { const t = i / seg * 6.28318, q = (i + 1) / seg * 6.28318, A = at(a, ra, t), B = at(a, ra, q), C = at(b, rb, q), D = at(b, rb, t), n0 = nn(t), n1 = nn(q); for (const [p, n] of [[A, n0], [B, n1], [C, n1], [A, n0], [C, n1], [D, n0]]) put(p, n, m, ao, s, wear); if (cap0 && ra > 0.05) tri(a, A, B, d.map(v => -v), m, [ao, ao, ao], s, 0); if (cap1 && rb > 0.05) tri(b, D, C, d, m, [1, 1, 1], s, 0); }
+  }
+  const band = (a, b, t, w, r, m, wear = 0.6) => { const d = nrm(sub(b, a)), c = [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t); cyl(c.map((v, i) => v - d[i] * w / 2), c.map((v, i) => v + d[i] * w / 2), r, r, m, { wear, ao: 1 }); };
+  function dome(c, r, m, [sx, sy, sz] = [1, 1, 1], lat = 7, lon = 20) { const s = rnd() * 50, P = (i, j) => { const a = i / lat * 1.5708, b = j / lon * 6.28318; return [Math.cos(a) * Math.cos(b), Math.cos(a) * Math.sin(b), Math.sin(a)]; }; for (let i = 0; i < lat; i++) for (let j = 0; j < lon; j++) { const q = [P(i, j), P(i, j + 1), P(i + 1, j + 1), P(i + 1, j)]; for (const k of [0, 1, 2, 0, 2, 3]) { const p = q[k]; put([c[0] + p[0] * r * sx, c[1] + p[1] * r * sy, c[2] + p[2] * r * sz], nrm([p[0] / sx, p[1] / sy, p[2] / sz]), m, 0.7 + 0.3 * p[2], s, 0); } } }
+  function nozzle(p, d, r, len, m = 3) { const at = k => p.map((v, i) => v + d[i] * k); cyl(at(-len), at(-len * 0.45), r * 0.62, r * 0.7, 1, { ao: 0.7 }); band(at(-len), at(0), 0.42, len * 0.14, r * 0.92, 2, 1); cyl(at(-len * 0.5), at(0), r * 0.62, r * 1.08, m, { cap1: false, cap0: false, wear: 0.5 }); cyl(at(-len * 0.1), at(0.2), r * 1.12, r * 1.12, 2, { cap0: false, cap1: false, wear: 1 }); cyl(at(-len * 0.34), at(-len * 0.3), r * 0.78, r * 0.78, 7); }
+  const strut = (a, b, r = 0.9, m = 1) => cyl(a, b, r, r, m, { seg: 7, cap0: false, cap1: false, ao: 0.8 });
+  function truss(a, b, w, n, r = 0.9) { const d = sub(b, a), l = nrm(d), side = nrm(cross(l, [0, 0, 1])), P = (t, s, z) => [a[0] + d[0] * t + side[0] * w * s, a[1] + d[1] * t + side[1] * w * s, a[2] + d[2] * t + z * w]; for (const s of [-1, 1]) for (const z of [-0.8, 0.8]) strut(P(0, s, z), P(1, s, z), r, 2); for (let i = 0; i < n; i++) { const t = i / n, q = (i + 1) / n; strut(P(t, -1, 0.8), P(q, 1, 0.8), r * 0.7); strut(P(t, 1, 0.8), P(q, -1, 0.8), r * 0.7); strut(P(t, 1, -0.8), P(q, 1, 0.8), r * 0.7); strut(P(q, -1, 0.8), P(q, 1, 0.8), r * 0.7); } }
+  function greeble(x0, y0, x1, y1, z, n, hi = 3) { for (let i = 0; i < n; i++) { const w = r2(1.5, 6), h = r2(1.5, 5), x = r2(x0 + w / 2, x1 - w / 2), y = r2(y0 + h / 2, y1 - h / 2), k = rnd(); if (k < 0.62) box(x, y, w, h, z - 0.2, z + r2(0.6, hi), k < 0.3 ? 1 : k < 0.5 ? 2 : 3); else if (k < 0.82) cyl([x, y, z], [x, y, z + r2(0.8, hi)], w * 0.4, w * 0.36, 2, { seg: 12, wear: 0.4 }); else { const L = r2(4, 12); if (rnd() < 0.5 && x + L < x1) cyl([x, y, z + 0.8], [x + L, y, z + 0.8], 0.7, 0.7, 2, { seg: 7 }); else if (y + L < y1) cyl([x, y, z + 0.8], [x, y + L, z + 0.8], 0.7, 0.7, 3, { seg: 7 }); } } }
+  const lamp = (x, y, z, m, r = 0.9) => { cyl([x, y, z - 0.6], [x, y, z + 0.3], r * 1.5, r * 1.3, 3, { seg: 10 }); dome([x, y, z + 0.3], r, m, [1, 1, 0.8], 3, 8); };
+  const decal = (row, x, y, w, h, z, dark = 0) => { const p = [[x - w / 2, y - h / 2, z], [x + w / 2, y - h / 2, z], [x + w / 2, y + h / 2, z], [x - w / 2, y + h / 2, z]], u = [[0, row], [1, row], [1, row + 1], [0, row + 1]]; for (const i of [0, 1, 2, 0, 2, 3]) put(p[i], [0, 0, 1], 13, dark, u[i][0], u[i][1] / 8); };
+  const sideWindows = (x0, x1, y, z0, z1) => quad([x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], [0, 1, 0], 6, [1, 1, 1, 1], rnd() * 50);
+  function mount(x, y, z, r) { cyl([x, y, z - 5], [x, y, z - 1.6], r * 1.5, r * 1.36, 3, { wear: 0.3 }); cyl([x, y, z - 1.8], [x, y, z], r * 1.18, r * 1.1, 0, { wear: 0.8 }); for (let i = 0; i < 8; i++) { const t = i * 0.785 + 0.39; dome([x + Math.cos(t) * r * 1.27, y + Math.sin(t) * r * 1.27, z - 1.9], 0.7, 2, [1, 1, 1], 2, 6); } }
+  const oreBed = (x, y, w, h, z, n) => { for (let i = 0; i < n; i++) dome([x + r2(-w / 2, w / 2), y + r2(-h / 2, h / 2), z - 1], r2(2, 4.500), 9, [r2(0.7, 1.2), r2(0.7, 1.2), r2(0.7, 1.1)], 3, 6); };
+  function container(x, y, w, h, z0, z1, row) {   // ribbed ore container with a number plate
+    box(x, y, w, h, z0, z1 - 1.5, 0, { c: 2, bev: 1.6 }); const n = Math.round(w / 6); for (let i = 0; i < n; i++) { const u = x - w / 2 + (i + 0.5) * w / n; box(u, y + h / 2 + 0.3, w / n * 0.5, 1.6, z0 + 2, z1 - 4, 0, { bev: 0.4 }); if (i > 0 && i < n - 1) box(u, y, w / n * 0.42, h - 6, z1 - 2, z1 - 0.3, 0, { bev: 0.5 }); }
+    for (const q of [-1, 1]) { box(x + q * (w / 2 - 1.8), y, 3.4, h + 1.6, z0, z1, 1, { bev: 0.7 }); box(x, y + q * (h / 2 - 1.6), w + 0.6, 3, z1 - 4, z1 + 0.2, 1, { bev: 0.6 }); } if (row !== undefined) { box(x, y, w * 0.56, h * 0.34, z1 - 2, z1 + 0.6, 3, { c: 1.2, bev: 0.7 }); decal(row, x, y, w * 0.46, h * 0.27, z1 + 0.75); }
+  }
+
+  // ---- the four hulls
+  const HULLS3 = [
+    () => {   // Prospector: a cab, two strapped tanks and one big arm
+      prism([[-13, -40], [13, -40], [19, -28], [21, 8], [18, 38], [11, 46], [-11, 46], [-18, 38], [-21, 8], [-19, -28]], -13, 5, 1, { bev: 2.4 }); prism([[-10, -30], [10, -30], [14, -20], [15, 6], [12, 16], [-12, 16], [-15, 6], [-14, -20]], 4, 13, 0, { bev: 2.6 });
+      dome([0, -12, 11.500], 8.600, 5, [1, 1.3, 0.72], 8, 24); cyl([0, -12, 10.500], [0, -12, 13], 10.500, 9.600, 3, { wear: 0.6 }); strut([0, -23, 15], [0, -1, 15.500], 0.7, 2); strut([-8.300, -12, 13.500], [0, -12, 18], 0.6, 2); strut([8.300, -12, 13.500], [0, -12, 18], 0.6, 2);
+      for (const s of [-1, 1]) {
+        cyl([s * 27, -20, -1], [s * 27, 26, -1], 8.600, 8.600, 2, { seg: 22 }); dome([s * 27, -20, -1], 0.1, 2); cyl([s * 27, -26, -1], [s * 27, -20, -1], 4.500, 8.600, 2, { wear: 0.5 }); cyl([s * 27, 26, -1], [s * 27, 31, -1], 8.600, 5, 2, { wear: 0.5 }); for (const y of [-13, 3, 19]) { band([s * 27, -20, -1], [s * 27, 26, -1], (y + 20) / 46, 3.2, 9.300, y === 3 ? 8 : 3); box(s * 18.500, y, 6, 3.4, -4, 4, 3); }
+        box(s * 31, 11, 8, 11, -7, 5, 1, { c: 1.5 }); nozzle([s * 31, 18, -1], [0, 1, 0], 3.4, 8);
+        prism([[s * 4.500, -36], [s * 11, -34], [s * 10, -58], [s * 6, -62]].sort((a, b) => 0), -4, 6, 0, { bev: 1.2 }); cyl([s * 8, -57, 1], [s * 12.500, -57, 1], 3.4, 3.4, 2, { wear: 0.6 }); strut([s * 12, -30, 6], [s * 9, -52, 7], 1.300, 2);
+        box(s * 10, 40, 13, 14, -9, 8, 3, { c: 2 }); box(s * 10, 37, 9, 7, 7, 10, 0); nozzle([s * 10, 56, -0.5], [0, 1, 0], 6.200, 12); lamp(s * 20.500, 34, 4, s < 0 ? 10 : 11); lamp(s * 7, -33, 13.200, 12, 1.2);
+      }
+      box(0, -58, 13, 14, -3, 3, 3, { c: 2 }); box(0, 26, 22, 17, 4, 10, 3, { c: 2 }); greeble(-10, 19, 10, 33, 10, 16, 3.4); box(-14.500, 24, 5, 10, 4, 8, 8); prism(rect(12.500, -3, 7, 15), 4.5, 13.600, 3, { bev: 0.8 }); decal(4, 12.500, -3, 6, 8, 13.800); strut([-13, 30, 8], [-20, 40, 27], 0.45, 2); lamp(-20, 40, 27, 10, 0.7); cyl([-18, -22, 0], [-18, -22, 9], 1.600, 1.3, 2);
+      for (let i = 0; i < 4; i++) cyl([-15.500, 8 + i * 2.2, 8], [-19, 20 + i * 2, 3], 0.6, 0.6, 4, { seg: 6 });
+    },
+    () => {   // Excavator: a catamaran with an open ore bay
+      prism([[-14, -46], [14, -46], [22, -34], [24, 44], [17, 54], [-17, 54], [-24, 44], [-22, -34]], -14, 3, 1, { bev: 2.4 });
+      for (const s of [-1, 1]) { prism([[s * 17, -30], [s * 24, -30], [s * 25, 40], [s * 17, 40]], 2, 16, 0, { bev: 1.6 }); for (const y of [-22, -6, 10, 26]) box(s * 21, y, 9.500, 3, 2, 17.500, 1, { bev: 0.7 }); }
+      box(0, 41, 40, 6, 2, 16, 1); box(0, -29, 40, 5, 2, 16, 1); box(0, 6, 33, 64, -2, 3.500, 4); oreBed(0, 6, 28, 58, 5, 58); for (const y of [-14, 4, 22]) { box(0, y, 42, 2.6, 15.500, 18.500, 2, { bev: 0.8 }); }
+      prism([[-13, -50], [13, -50], [18, -39], [16, -30], [-16, -30], [-18, -39]], 2, 20, 0, { bev: 2.2 }); prism([[-9, -47], [9, -47], [12, -40], [-12, -40]], 18, 24, 5, { bev: 2 }); box(0, -35, 20, 6, 19, 23, 3); greeble(-9, -37.500, 9, -32.500, 23, 8, 3); sideWindows(-14, 14, -29.800, 8, 14);
+      for (const s of [-1, 1]) {
+        prism([[s * 35, -46], [s * 52, -46], [s * 55, -34], [s * 55, 36], [s * 50, 48], [s * 37, 48], [s * 33, 36], [s * 33, -34]], -10, 8, 1, { bev: 2.2 }); prism([[s * 37, -32], [s * 51, -32], [s * 52, 2], [s * 36, 2]], 7, 14, 0, { bev: 1.8 }); prism([[s * 37, 7], [s * 51, 7], [s * 50, 34], [s * 38, 34]], 7, 13, 0, { bev: 1.8 }); box(s * 44, 4.500, 17, 3.4, 7, 12, 8); decal(s < 0 ? 5 : 6, s * 44, -17, 11, 12, 14.150, 1); greeble(s < 0 ? -50 : 38, 12, s < 0 ? -38 : 50, 30, 13, 9, 2.6);
+        for (const y of [-26, 24]) truss([s * 23, y, -2], [s * 35, y, -2], 4, 2, 1.1); cyl([s * 29, -18, 3], [s * 29, 18, 3], 2.6, 2.6, 2, { seg: 14 }); for (const y of [-14, 0, 14]) band([s * 29, -18, 3], [s * 29, 18, 3], (y + 18) / 36, 2, 3.2, 3);
+        box(s * 44, 44, 15, 12, -8, 9, 3, { c: 2 }); nozzle([s * 43, 62, 0], [0, 1, 0], 6.400, 13); box(s * 44, -44, 16, 12, -8, 8, 3, { c: 2 }); lamp(s * 54, 38, 6, s < 0 ? 10 : 11); lamp(s * 48, -39, 9, 12, 1.1); cyl([s * 55, -20, -2], [s * 55, 20, -2], 3.2, 3.2, 2); for (const y of [-12, 12]) band([s * 55, -20, -2], [s * 55, 20, -2], (y + 20) / 40, 2.4, 3.800, 3);
+      }
+      box(0, 52, 38, 14, -10, 11, 3, { c: 3 }); greeble(-16, 46, 16, 57, 11, 14, 3); for (const x of [-14, 0, 14]) nozzle([x, 66, -0.5], [0, 1, 0], x ? 5.800 : 6.800, 12); strut([10, 50, 12], [15, 58, 32], 0.5, 2); lamp(15, 58, 32, 10, 0.7);
+    },
+    () => {   // Leviathan: an ore barge with its strip miners on a rail
+      prism([[-104, -26], [96, -26], [104, -16], [104, 16], [96, 26], [-104, 26]], -20, -4, 3, { bev: 2 }); box(-4, 0, 196, 20, -5, 2, 1);
+      [[-58, 0], [0, 1], [58, 2]].forEach(([x, i]) => { container(x, 1, 50, 40, -6, 19, i); }); for (const x of [-87, -29, 29, 87]) { box(x, 1, 6, 52, -14, 23, 1, { c: 1.5 }); box(x, 1, 3, 54, -4, 24.500, 2, { bev: 0.8 }); lamp(x, 25, 21, 12, 1); }
+      box(-3, -37, 176, 11, -12, 11, 1, { c: 2 }); box(-3, -46, 168, 10, -9, 8, 3, { c: 2 }); box(-3, -32.500, 172, 2, 10, 13, 8); for (let x = -80; x < 80; x += 14) { strut([x, -31, 11], [x, -31, 16], 0.5, 2); } strut([-80, -31, 16], [74, -31, 16], 0.5, 2); for (const x of [-45, -3, 39]) box(x, -46, 12, 8, 7, 11, 0, { c: 1.5 });
+      cyl([-84, 28, -9], [92, 28, -9], 5, 5, 2, { seg: 18 }); for (let x = -76; x <= 88; x += 18) band([-84, 28, -9], [92, 28, -9], (x + 84) / 176, 2.6, 5.800, 3); cyl([-80, 34, -14], [80, 34, -14], 2, 2, 4, { seg: 10 });
+      prism([[92, -30], [116, -30], [140, -17], [156, -5], [156, 5], [140, 17], [116, 28], [92, 28]], -18, 8, 0, { bev: 3 }); prism([[100, -22], [116, -22], [134, -11], [142, -3], [142, 4], [134, 12], [116, 20], [100, 20]], 7, 15, 0, { bev: 2.4 }); prism([[104, -11], [118, -11], [126, -5], [126, 5], [118, 11], [104, 11]], 14, 20, 1, { bev: 1.6 }); dome([116, 0, 19], 6.500, 5, [1.3, 1, 0.7], 7, 20); prism([[136, -14], [149, -7], [149, -3], [133, -11]], 8, 9.4, 8, { bev: 0.4 }); prism([[136, 14], [149, 7], [149, 3], [133, 11]], 8, 9.4, 8, { bev: 0.4 }); for (const y of [-6, 6]) { cyl([152, y, -4], [163, y, -4], 2.6, 1.4, 2, { wear: 0.6 }); lamp(150, y * 0.6, 8, 12, 1); } strut([132, 0, 15], [158, 0, 25], 0.5, 2); lamp(158, 0, 25, 11, 0.8);
+      prism([[-126, -30], [-94, -30], [-90, -24], [-90, 26], [-94, 32], [-126, 32], [-130, 24], [-130, -24]], -18, 14, 1, { bev: 3 }); prism([[-122, -22], [-98, -22], [-95, -17], [-95, 20], [-98, 24], [-122, 24]], 13, 28, 0, { bev: 2.4 }); prism([[-118, -16], [-101, -16], [-101, 18], [-118, 18]], 27, 37, 1, { bev: 2 }); sideWindows(-121, -96, 24.200, 16, 25); sideWindows(-117, -102, 18.200, 29, 35); box(-109, 1, 12, 26, 36, 39, 3); greeble(-114, -12, -103, 14, 39, 13, 4); strut([-112, -12, 39], [-112, -12, 58], 0.6, 2); lamp(-112, -12, 58, 10, 0.9); strut([-104, 12, 39], [-104, 12, 50], 0.5, 2); decal(7, -109, 28.500, 20, 6, 14.3);
+      for (const y of [-15, 15]) { box(-130, y, 12, 24, -14, 12, 3, { c: 3 }); nozzle([-131, y, 0], [-1, 0, 0], 10.500, 16); } lamp(-92, -28, 12, 10); lamp(-92, 30, 12, 11);
+    },
+    () => {   // Colossus: engine block, command tower, smelter drum, ore silos and a flight deck
+      box(-60, 0, 500, 24, -22, -4, 3, { c: 4 }); for (const y of [-9, 9]) cyl([-300, y, 0], [190, y, 0], 4, 4, 2, { seg: 14 });
+      prism([[-318, -40], [-226, -40], [-216, -30], [-216, 34], [-226, 44], [-318, 44], [-326, 32], [-326, -30]], -28, 14, 1, { bev: 4 }); prism([[-312, -30], [-238, -30], [-230, -22], [-230, 26], [-238, 34], [-312, 34]], 13, 26, 0, { bev: 3 }); for (const y of [-24, 0, 24]) { box(-322, y, 18, 23, -18, 15, 3, { c: 3 }); nozzle([-329, y, 0], [-1, 0, 0], y ? 11.500 : 13, 20); } for (let i = 0; i < 6; i++) box(-306 + i * 9, 2, 4, 50, 25, 30, i % 2 ? 1 : 3, { bev: 0.8 }); greeble(-304, 36, -230, 42, 14, 14, 4);
+      prism([[-288, -44], [-236, -44], [-232, -38], [-232, 10], [-238, 16], [-288, 16]], 25, 44, 1, { bev: 3 }); prism([[-282, -38], [-242, -38], [-240, 6], [-246, 10], [-282, 10]], 43, 58, 0, { bev: 2.6 }); box(-262, -14, 28, 34, 57, 66, 1, { c: 3 }); sideWindows(-286, -240, 16.300, 29, 41); sideWindows(-280, -248, 10.300, 46, 55); sideWindows(-275, -249, 3.300, 59, 64); greeble(-274, -30, -250, 0, 66, 15, 5); strut([-268, -26, 66], [-268, -26, 96], 0.8, 2); lamp(-268, -26, 96, 10, 1.1); strut([-255, -4, 66], [-255, -4, 84], 0.6, 2); lamp(-255, -4, 84, 12, 0.9);
+      for (const x of [-208, -10, 8]) { box(x, 0, 9, 92, -24, 22, 1, { c: 3 }); box(x, 0, 5, 95, -8, 24, 2, { bev: 1 }); lamp(x, 44, 21, 12, 1.2); }
+      [[-160, 0], [-100, 1], [-40, 2]].forEach(([x, i]) => { cyl([x, 14, -14], [x, 14, 22], 25, 25, 0, { seg: 32 }); cyl([x, 14, 22], [x, 14, 27], 25, 17, 0, { seg: 32, wear: 0.8 }); band([x, 14, -14], [x, 14, 22], 0.9, 4, 26, 1); band([x, 14, -14], [x, 14, 22], 0.4, 5, 25.800, 8, 0); band([x, 14, -14], [x, 14, 22], 0.06, 5, 26.200, 1); cyl([x, 14, 26.500], [x, 14, 30], 11, 9.500, 3, { seg: 24, wear: 0.6 }); decal(i, x, 14, 14, 10, 30.150); for (let k = 0; k < 6; k++) { const t = k * 1.047; strut([x + Math.cos(t) * 24.500, 14 + Math.sin(t) * 24.500, 23], [x + Math.cos(t) * 10, 14 + Math.sin(t) * 10, 28.500], 0.8, 2); } });
+      box(-100, -40, 214, 20, -18, 14, 1, { c: 3 }); box(-100, -57, 206, 16, -14, 9, 3, { c: 3 }); box(-100, -31, 208, 3, 13, 17, 8); for (const x of [-190, -130, -70, -12]) box(x, -56, 16, 13, 8, 14, 0, { c: 2 }); for (let x = -200; x < 5; x += 17) strut([x, -28.500, 14], [x, -28.500, 21], 0.6, 2); strut([-200, -28.500, 21], [4, -28.500, 21], 0.6, 2); cyl([-204, 47, -10], [4, 47, -10], 6, 6, 2); for (let x = -194; x < 4; x += 22) band([-204, 47, -10], [4, 47, -10], (x + 204) / 208, 3, 7, 3);
+      prism([[14, -34], [160, -34], [172, -24], [172, 34], [160, 44], [14, 44]], -26, 10, 1, { bev: 4 }); prism([[22, -24], [98, -24], [104, -18], [104, 30], [98, 36], [22, 36]], 9, 22, 0, { bev: 3 }); box(63, 7, 66, 38, 21, 24, 1, { c: 3 }); decal(3, 63, 6, 62, 15, 24.200); greeble(32, 24, 94, 34, 22, 14, 3.5);
+      box(134, 8, 46, 42, 9, 12, 4, { c: 3 }); for (const s of [-1, 1]) { box(134, 8 + s * 20, 48, 3, 11, 14, 8); box(134 + s * 21, 8, 3, 38, 11, 14, 8); } cyl([134, 8, 12], [134, 8, 12.600], 11, 11, 2, { seg: 28 }); cyl([134, 8, 12.400], [134, 8, 13], 9.400, 9.400, 4, { seg: 28 }); for (const [u, v] of [[-17, -14], [17, -14], [-17, 14], [17, 14]]) lamp(134 + u, 8 + v, 12.600, 11, 1.1); box(105, -40, 128, 14, -18, 9, 3, { c: 3 }); for (const x of [32, 82, 128]) box(x, -39, 14, 12, 8, 13, 0, { c: 2 }); sideWindows(26, 100, 44.300, -8, 4);
+      prism([[168, -38], [184, -38], [208, -24], [222, -8], [222, 10], [208, 28], [184, 46], [168, 46]], -26, 16, 0, { bev: 4 }); prism([[174, -26], [186, -26], [202, -14], [208, -4], [208, 8], [202, 20], [186, 34], [174, 34]], 15, 26, 0, { bev: 3 }); box(180, 4, 9, 42, 25, 31, 1, { c: 2 }); greeble(177, -14, 184, 22, 31, 8, 3); for (const s of [-1, 1]) { const y = 1 + s * 17; prism([[196, y - 4], [216, y - 4 - s * -6], [214, y + 3 - s * -6], [194, y + 3]], 16, 18, 8, { bev: 0.4 }); cyl([206, 1 + s * 14, -8], [230, 1 + s * 11, -8], 5, 2.4, 2, { wear: 0.7 }); lamp(217, 1 + s * 6, 16.500, 12, 1.5); }
+    },
+  ];
+  // ---- moving parts. Guns point to -y from their mount at the origin
+  const gunBase = () => { dome([0, 0, 0], 8, 0, [1, 1, 0.75], 6, 20); box(0, -4, 12, 14, 0, 6.500, 0, { c: 2.4, bev: 1.4 }); for (const s of [-1, 1]) { cyl([s * 6, -2, 3.500], [s * 9, -2, 3.500], 3.2, 3, 2, { seg: 14, wear: 0.7 }); } box(0, 5, 8, 5, 0, 7, 3, { c: 1 }); lamp(0, 5, 7, 14, 1); };
+  const PARTS = {
+    g_drill() { gunBase(); cyl([0, -9, 4], [0, -27, 4], 4.800, 4.600, 2, { seg: 20 }); for (const t of [0.12, 0.42, 0.72]) band([0, -9, 4], [0, -27, 4], t, 2.6, 6, 3); band([0, -9, 4], [0, -27, 4], 0.95, 2.4, 6.200, 8); for (const s of [-1, 1]) strut([s * 5, -6, 7], [s * 4.500, -22, 7.500], 0.8, 2); },
+    bit() { cyl([0, 28, 0], [0, 23, 0], 5, 8.600, 3, { seg: 16 }); cyl([0, 23, 0], [0, 0, 0], 7.200, 0.5, 1, { seg: 16, wear: 0.6 }); for (let i = 0; i < 46; i++) { const k = i / 46, t = k * 15, r = 7.600 * (1 - k) + 0.8, r3 = r * 1.28, y = 23 - k * 22, t2 = t + 0.36, y2 = y - 0.5, P = (a, q, h) => [Math.cos(a) * q, h, Math.sin(a) * q]; quad(P(t, r * 0.8, y + 1.500), P(t2, r * 0.8, y2 + 1.500), P(t2, r3, y2), P(t, r3, y), [Math.cos(t), 1.4, Math.sin(t)], 2, [0.6, 0.6, 1, 1], 7, 1); quad(P(t, r * 0.8, y - 1.300), P(t2, r * 0.8, y2 - 1.300), P(t2, r3, y2), P(t, r3, y), [Math.cos(t), -1.4, Math.sin(t)], 2, [0.6, 0.6, 1, 1], 7, 1); } },
+    g_lance() { gunBase(); cyl([0, -9, 4], [0, -16, 4], 4, 5.500, 3, { seg: 20 }); cyl([0, -16, 4], [0, -28, 4], 5.500, 7.600, 1, { seg: 22, cap1: false }); for (const t of [0.1, 0.35, 0.6, 0.85]) band([0, -15, 4], [0, -28, 4], t, 1.700, 6.200 + t * 2, 2, 1); cyl([0, -26.500, 4], [0, -26.200, 4], 6.400, 6.400, 14, { seg: 22 }); for (const s of [-1, 1]) cyl([s * 8, -2, 2], [s * 7, -18, 3], 1.300, 1.300, 4, { seg: 8 }); },
+    g_laser() { gunBase(); for (const s of [-1, 1]) { cyl([s * 4, -8, 4], [s * 4, -30, 4], 2.500, 2, 2, { seg: 14 }); band([s * 4, -8, 4], [s * 4, -30, 4], 0.2, 4, 3.300, 3); band([s * 4, -8, 4], [s * 4, -30, 4], 0.62, 1.600, 2.900, 3); band([s * 4, -8, 4], [s * 4, -30, 4], 0.96, 2.6, 3, 1, 1); cyl([s * 4, -30.200, 4], [s * 4, -30.700, 4], 1.700, 1.700, 14, { seg: 12 }); } box(0, -16, 5, 9, 3, 7, 0, { c: 1 }); },
+    g_sonic() { gunBase(); cyl([0, -9, 4], [0, -17, 4], 3, 2.500, 2); cyl([0, -17, 4], [0, -23, 4], 3.500, 12, 1, { seg: 26, cap1: false, cap0: true, wear: 0.4 }); band([0, -17, 4], [0, -23, 4], 0.98, 1.400, 12.300, 2, 1); cyl([0, -19, 4], [0, -26, 4], 1.200, 0.5, 14, { seg: 10 }); for (let i = 0; i < 3; i++) { const t = i * 2.094 + 0.5; strut([Math.cos(t) * 11, -22.500, 4 + Math.sin(t) * 11], [0, -25, 4], 0.6, 2); } },
+    dish() { cyl([0, 0, -7], [0, 0, 0], 1.8, 1.4, 2); cyl([0, 0, 0], [0, -4, 5], 3, 9.500, 2, { seg: 26, cap1: false, wear: 0.5 }); band([0, 0, 0], [0, -4, 5], 0.97, 0.9, 9.900, 1, 1); for (let i = 0; i < 3; i++) { const t = i * 2.094, u = Math.cos(t) * 9; strut([u, -4 + Math.sin(t) * 5.500, 5 + Math.sin(t) * 6], [0, -7, 9], 0.4, 2); } dome([0, -7, 9], 1.5, 14, [1, 1, 1], 4, 10); },
+    drone() { prism([[-5, 7], [-6.500, -4], [-3.500, -12], [3.500, -12], [6.500, -4], [5, 7]], -4, 4, 0, { bev: 1.6 }); dome([0, -4, 3.500], 3.400, 5, [1, 1.4, 0.8], 5, 16); for (const s of [-1, 1]) { strut([s * 5, -2, 0], [s * 11, -3, 0], 1.300, 2); cyl([s * 12, -9, 0], [s * 12, 5, 0], 3, 3, 1, { seg: 16 }); band([s * 12, -9, 0], [s * 12, 5, 0], 0.3, 2, 3.5, 8); nozzle([s * 12, 9, 0], [0, 1, 0], 2.8, 5); lamp(s * 12, -5, 3, 11, 0.7); cyl([s * 3, -11, 0], [s * 3, -17, 0], 0.9, 0.6, 2, { seg: 8 }); } },
+    raider() { prism([[24, 0], [8, -6], [-14, -5], [-14, 5], [8, 6]], -5, 5, 3, { bev: 2 }); prism([[14, 0], [4, -3.500], [-8, -3], [-8, 3], [4, 3.500]], 4, 8.500, 1, { bev: 1.4 }); dome([7, 0, 6.500], 2.8, 10, [1.7, 0.9, 0.7], 4, 12); for (const s of [-1, 1]) { prism([[7, s * 5], [10, s * 13], [18, s * 17], [4, s * 20], [-14, s * 12], [-10, s * 4]], -2.5, 2.5, 15, { bev: 1.2 }); prism([[2, s * 7], [4, s * 14], [-8, s * 11], [-8, s * 6]], 2, 4.500, 3, { bev: 0.8 }); cyl([2, s * 19, 0], [23, s * 17, 0], 1.300, 0.7, 2, { seg: 8 }); nozzle([-17, s * 8, 0], [-1, 0, 0], 3.2, 6); strut([-6, s * 5, 4], [-14, s * 10, 7], 0.6, 2); } nozzle([-18, 0, 0], [-1, 0, 0], 4.600, 7); },
+  };
+  const cache = {}, build = f => { V = []; sd = 4242; f(); const d = new Float32Array(V); V = []; return d; };
+  // Mounts in 3D, chosen so that they sit where each hull's guns, engines and dish belong
+  const TILT = 0.56, DECK = [3, 8, 8, 9], ct = Math.cos(TILT), st = Math.sin(TILT), up = (x, y, z) => [x, (y + z * st) / ct, z];
+  const MOUNT = HULL_GEOM.map((g, t) => ({ guns: g.turrets.map(q => { const [x, y] = Array.isArray(q) ? q : [q, g.ty]; return up(x, y, DECK[t] + (t === 0 ? 1 : 0)); }), dish: up(...g.dish, [14, 16, 42, 72][t]) }));
+  MOUNT[0].guns = [[0, -58, 5]]; MOUNT[0].dish = [-18, -22, 14]; MOUNT[1].guns = [[-44, -46, 12], [44, -46, 12]]; MOUNT[1].dish = [-12, 47, 17]; MOUNT[2].guns = [-66, -24, 18, 60].map(x => [x, -46, 12]); MOUNT[2].dish = [-109, 8, 44]; MOUNT[3].guns = [-160, -100, -40].map(x => [x, -57, 13]).concat([57, 105, 151].map(x => [x, -40, 13])); MOUNT[3].dish = [-262, -14, 74];
+  const ENGINES = [[[-10, 56, -0.5, 6.200], [10, 56, -0.5, 6.200], [-31, 18, -1, 3.400], [31, 18, -1, 3.400]], [[-14, 66, -0.5, 5.800], [0, 66, -0.5, 6.800], [14, 66, -0.5, 5.800], [-43, 62, 0, 6.400], [43, 62, 0, 6.400]], [[-131, -15, 0, 10.500], [-131, 15, 0, 10.500]], [[-329, -24, 0, 11.500], [-329, 0, 0, 13], [-329, 24, 0, 11.500]]];
+  const mountRing = () => { };
+  return { TILT, MOUNT, ENGINES, box: [[-58, -122, 58, 78], [-76, -118, 76, 88], [-156, -104, 172, 58], [-356, -124, 240, 74]], data: k => cache[k] || (cache[k] = build(() => { if (typeof k === 'number') { HULLS3[k](); MOUNT[k].guns.forEach(([x, y, z]) => mount(x, y, z, [6, 7, 9, 9.500][k])); } else PARTS[k](); })), decals: ['01', '02', '03', 'COLOSSUS', '07', 'EX', '12', 'LEVIATHAN'] };
 })();
 
 // =====================================================================
@@ -3064,7 +3284,7 @@ function drawHangar() {
   modal(w, h, 'rgba(5,6,12,0.95)', () => {
     text('Hangar', 20, 46, { size: 32, weight: 900 }); button(w - 130, 14, 118, 42, { label: 'Close', on: () => { G.hangar = false; } });
     const cur = S.settings.paint || 'guild', t = hullTier(), sh = slim ? 190 : 230;
-    well(12, 72, w - 24, sh); ctx.save(); rr(12, 72, w - 24, sh, 3); ctx.clip(); drawSky(sector().id, 12, 72, w - 24, sh, false); ctx.translate(w / 2 + (t === 3 ? 60 : t === 2 ? -14 : 0) * (slim ? 0.72 : 1.35), 72 + sh / 2 + 6); const z = [1.35, 1.25, 1.35, 1.35][t] * (slim ? (t > 1 ? 0.55 : 0.95) : 1); ctx.scale(z, z); ShipArt.draw(ctx, t, G.tryPaint || cur); ctx.restore();
+    well(12, 72, w - 24, sh); ctx.save(); rr(12, 72, w - 24, sh, 3); ctx.clip(); drawSky(sector().id, 12, 72, w - 24, sh, false); if (GLX.on) { const b = Fleet.box[t], z = Math.min((w - 40) / (b[2] - b[0]), (sh + 6) / (b[3] - b[1])); ctx.translate(w / 2 - (b[0] + b[2]) / 2 * z, 72 + sh / 2 - (b[1] + b[3]) / 2 * z); ctx.scale(z, z); } else { ctx.translate(w / 2 + (t === 3 ? 60 : t === 2 ? -14 : 0) * (slim ? 0.72 : 1.35), 72 + sh / 2 + 6); const z = [1.35, 1.25, 1.35, 1.35][t] * (slim ? (t > 1 ? 0.55 : 0.95) : 1); ctx.scale(z, z); } ShipArt.draw(ctx, t, G.tryPaint || cur); ctx.restore();
     const n = PAINTS.length, cols = slim ? 4 : n, pw = (w - 24 - (cols - 1) * 8) / cols, y0 = 72 + sh + 12; G.tryPaint = null;
     PAINTS.forEach((p, i) => { const open = !p.from || S.meta.cracked[p.from], x = 12 + (i % cols) * (pw + 8), y = y0 + Math.floor(i / cols) * 84, on = cur === p.id, hov = pointIn(G.mouse, x, y, pw, 76); if (hov) G.tryPaint = p.id; if (on) { well(x, y, pw, 76); ctx.fillStyle = OCHRE; ctx.fillRect(x + 3, y + 71, pw - 6, 3); } else key(x, y, pw, 76, { hov: hov && open, off: !open }); ctx.globalAlpha = open ? 1 : 0.45; ['A', 'B', 'C'].forEach((c, k) => { ctx.fillStyle = p[c]; ctx.fillRect(x + 10 + k * (pw - 20) / 3, y + 10, (pw - 20) / 3, 24); }); ctx.globalAlpha = 1; text(p.name, x + 10, y + 51, { size: 12, weight: 700 }); text(on ? 'Fitted' : open ? 'Click to fit' : slim ? 'Locked' : `Crack ${TITANS[p.from].name}`, x + 10, y + 67, { size: 11, color: on ? OCHRE : open ? BONE : 'rgba(242,184,62,0.85)' }); G.buttons.push({ x, y, w: pw, h: 76, on: () => { if (!open) return sfx.deny(); S.settings.paint = p.id; sfx.buy(); save(); } }); });
     const y1 = y0 + Math.ceil(n / cols) * 84 + 22, mc = slim ? 2 : 4, mw = (w - 24 - (mc - 1) * 8) / mc, mh = slim ? 46 : 60; text(`Medals  ${S.meta.medals.length} / ${MEDALS.length}`, 14, y1, { size: 21, weight: 900 }); if (!slim) text('Each one pays 1 Guild Charter', w - 14, y1, { size: 12, align: 'right', color: 'rgba(239,231,214,0.7)' });
@@ -3133,7 +3353,7 @@ function drawOverlayFx() {
     for (let i = 0; i < 150; i++) { const g = i * 2.39996, sp = 0.5 + (i * 0.618 % 1), d = ((t * sp * 2.2 + i * 0.37) % 1), r0 = 30 + d * d * 900, r1 = r0 + 20 + d * 230 * Math.min(1, t * 2); ctx.strokeStyle = i % 5 ? `rgba(190,225,255,${d})` : sector().glow; ctx.lineWidth = 0.6 + d * 3; ctx.beginPath(); ctx.moveTo(cx + Math.cos(g) * r0, cy + Math.sin(g) * r0); ctx.lineTo(cx + Math.cos(g) * r1, cy + Math.sin(g) * r1); ctx.stroke(); }
     text(sector().name, cx, cy + 14, { size: 76, weight: 900, align: 'center', color: '#ffffff' }); text(`Sector ${S.meta.sector}`, cx, cy - 48, { size: 24, weight: 900, align: 'center', color: sector().glow }); ctx.restore(); G.warp.t += 1 / 60; if (t > 1.6) G.warp = null;
   }
-  if (G.whiteout > 0) { ctx.fillStyle = `rgba(255,248,230,${G.whiteout * (S.settings.flash ? 0.85 : 0.15)})`; ctx.fillRect(0, 0, TUNING.W, TUNING.H); G.whiteout -= 1 / 45; }
+  if (G.whiteout > 0) { ctx.fillStyle = `rgba(255,248,230,${G.whiteout * (S.settings.flash ? (GLX.on ? 0.3 : 0.85) : 0.15)})`; ctx.fillRect(0, 0, TUNING.W, TUNING.H); G.whiteout -= 1 / 45; }
 }
 
 // =====================================================================
@@ -3176,11 +3396,13 @@ function paintedTitle(str, x, y, size) {
 }
 function renderTitle() {
   if (GLX.on) glSky(); else renderBackground(); const t = G.time, tall = TUNING.H > TUNING.W * 1.25, w = tall ? 620 : 1200, h = tall ? Math.min(1300, 620 * TUNING.H / TUNING.W) : 840, z = Math.min(TUNING.W / w, TUNING.H / h);
-  G.titleRock = G.titleRock || { type: 'crystalline', size: 'L', r: 150, seed: 4242, hp: 1, maxHp: 1, cracks: [], flash: 0, wobble: 0, craters: [{ a: 1, d: 0.4, r: 0.2 }], pts: Array.from({ length: 13 }, (_, k) => ({ a: k / 13 * 6.283, r: 0.88 + 0.16 * Noise.hash(k, 2, 5) })) };
+  G.titleRock = G.titleRock || { calm: true, type: 'crystalline', size: 'L', r: 150, seed: 4242, hp: 1, maxHp: 1, cracks: [], flash: 0, wobble: 0, craters: [{ a: 1, d: 0.4, r: 0.2 }], pts: Array.from({ length: 13 }, (_, k) => ({ a: k / 13 * 6.283, r: 0.88 + 0.16 * Noise.hash(k, 2, 5) })) };
   withT((TUNING.W - w * z) / 2, (TUNING.H - h * z) / 2, z, () => {
     const k = tall ? 1 : 1.25, rx = tall ? 330 : 905, ry = (tall ? h * 0.52 : 345) + Math.sin(t * 0.7) * 6, sx = tall ? 372 : 452, sy = (tall ? h - 150 : 735) + Math.sin(t * 0.9) * 6;
-    if (GLX.on) { const T = ctx.getTransform(), q = view.scale * view.dpr, u = T.a / q, ax = v => (T.a * v + T.e) / q - view.ox / view.scale, ay = v => (T.d * v + T.f) / q - view.oy / view.scale, a = G.titleRock, X = ax(sx), Y = ay(sy), S0 = k * u; GLX.cam = [0, 0, 1, 0, 0]; GLX.sonic = 0; GLX.rocks.push({ a, x: ax(rx), y: ay(ry), s: 158 * u }); GLX.parts.push([ax(rx), ay(ry), 330 * u, 330 * u, 0, 0, 0, 0, ...HOT.pink, 0.1, 0, 0, 0, 1]); GLX.sprite(3, X, Y, S0, 0); [-24, 0, 24].forEach((e, i) => { GLX.beam(5, X - 328 * S0, Y + e * S0, X - 372 * S0, Y + e * S0, 12 * S0, 13 * S0, HOT.blue, 1, i); GLX.light(X - 340 * S0, Y + e * S0, 20, 90 * u, HOT.blue, 1.2); });
-      [[-160, -62], [-100, -62], [-40, -62], [60, -40], [105, -40], [150, -40]].forEach(([gx, gy], i) => { const x0 = X + gx * S0, y0 = Y + gy * S0, wx = -0.42 + i * 0.17 + 0.05 * Math.sin(t * 0.7 + i), wy = 0.62 - Math.abs(wx) * 0.35 + 0.05 * Math.cos(t * 0.9 + i * 2), x1 = ax(rx) + wx * 158 * u, y1 = ay(ry) + wy * 158 * u, g = Math.atan2(y1 - y0, x1 - x0); GLX.sprite('t_laser', x0, y0, S0 * 1.35, g + Math.PI / 2, { live: true, layer: 1 }); GLX.beam(0, x0 + Math.cos(g) * 38 * S0, y0 + Math.sin(g) * 38 * S0, x1, y1, 7 * u, 7 * u, HOT.cyan, 0.9, i, 5); GLX.glow(x1, y1, 24 * u, HOT.cyan, 0.45); GLX.glow(x1, y1, 7 * u, HOT.white, 2.6); GLX.light(x1, y1, 30 * u, 190 * u, HOT.cyan, 1.7); GLX.stamp(a, wx, wy, 0.045, 0.02, 1); if (Math.random() < 0.3) { const d = Math.random() * 3.14, v = rand(100, 380) * u; spawnParticle({ x: x1, y: y1, vx: Math.cos(d) * v, vy: Math.sin(d) * v, life: rand(0.2, 0.6), size: 1.8 * u, color: '#ffc27a', kind: 'spark', drag: 2 }); } }); glParticles(); }
+    if (GLX.on) { const T = ctx.getTransform(), q = view.scale * view.dpr, u = T.a / q, ax = v => (T.a * v + T.e) / q - view.ox / view.scale, ay = v => (T.d * v + T.f) / q - view.oy / view.scale, a = G.titleRock, X = ax(sx), Y = ay(sy), S0 = k * u; GLX.cam = [0, 0, 1, 0, 0]; GLX.sonic = 0; GLX.rocks.push({ a, x: ax(rx), y: ay(ry), s: 158 * u }); GLX.parts.push([ax(rx), ay(ry), 330 * u, 330 * u, 0, 0, 0, 0, ...HOT.pink, 0.1, 0, 0, 0, 1]); const R = GLX.matrix(Fleet.TILT + 0.03 * Math.sin(t * 0.8), 0.015 * Math.sin(t * 0.6)), at = p => { const q = GLX.apply(R, p); return [X + q[0] * S0, Y + q[1] * S0]; }; Fleet.ENGINES[3].forEach(([ex, ey, ez, er], i) => { const [px, py] = at([ex, ey, ez]); GLX.beam(5, px, py, px - 62 * S0, py, er * 1.05 * S0, er * 1.2 * S0, HOT.blue, 1.1, i); GLX.light(px - 10 * S0, py, 30 * u, 120 * u, HOT.blue, 1); });
+      const ends = Fleet.MOUNT[3].guns.map((p, i) => { const wx = -0.42 + i * 0.17 + 0.05 * Math.sin(t * 0.7 + i), wy = 0.62 - Math.abs(wx) * 0.35 + 0.05 * Math.cos(t * 0.9 + i * 2); return [...at(p), ax(rx) + wx * 158 * u, ay(ry) + wy * 158 * u, wx, wy]; }), aims = ends.map(e => Math.atan2(e[3] - e[1], e[2] - e[0]));
+      for (const m of GLX.parts3(3, R, X, Y, S0, null, { aims, toolId: 'laser', tool: HOT.cyan, spin: t * 0.7, eng: [1, 2.6, 5] })) GLX.model(m.key, m.R, m.x, m.y, m.z, m.s, { ...m, group: 1 });
+      ends.forEach(([x0, y0, x1, y1, wx, wy], i) => { const g = aims[i], L = 37 * S0; GLX.beam(0, x0 + Math.cos(g) * L, y0 + Math.sin(g) * L, x1, y1, 7 * u, 7 * u, HOT.cyan, 0.9, i, 5); GLX.glow(x1, y1, 24 * u, HOT.cyan, 0.45); GLX.glow(x1, y1, 7 * u, HOT.white, 2.6); GLX.light(x1, y1, 30 * u, 190 * u, HOT.cyan, 1.7); GLX.stamp(a, wx, wy, 0.045, 0.02, 1); if (Math.random() < 0.3) { const d = Math.random() * 3.14, v = rand(100, 380) * u; spawnParticle({ x: x1, y: y1, vx: Math.cos(d) * v, vy: Math.sin(d) * v, life: rand(0.2, 0.6), size: 1.8 * u, color: '#ffc27a', kind: 'spark', drag: 2 }); } }); glParticles(); }
     else { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
     [[-160, -62], [-100, -62], [-40, -62], [60, -40], [105, -40], [150, -40]].forEach(([gx, gy], i) => { const x0 = sx + gx * k, y0 = sy + gy * k - 14, x1 = rx + (tall ? -60 + i * 24 : -105 + i * 13), y1 = ry + (tall ? 105 : 70) + 12 * Math.sin(t * 1.3 + i), p = 0.55 + 0.45 * Math.sin(t * 5 + i); ctx.strokeStyle = `rgba(92,225,255,${0.08 + 0.12 * p})`; ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.strokeStyle = `rgba(225,250,255,${0.35 + 0.4 * p})`; ctx.lineWidth = 1.8; ctx.stroke(); });
     ctx.restore(); drawAsteroid(G.titleRock, rx, ry); ctx.save(); ctx.translate(sx, sy); ctx.scale(k, k); ShipArt.draw(ctx, 3); ctx.restore(); }
@@ -3247,17 +3469,22 @@ function drawJumpConfirm() {
 const HOT = { fire: [1, 0.36, 0.07], cyan: [0.16, 0.72, 1], pink: [1, 0.2, 0.75], gold: [1, 0.6, 0.12], white: [1, 0.95, 0.88], blue: [0.3, 0.6, 1], red: [1, 0.2, 0.08], green: [0.4, 1, 0.25] };
 const quat = (x, y, z, a) => { const l = Math.hypot(x, y, z) || 1, s = Math.sin(a / 2) / l; return [x * s, y * s, z * s, Math.cos(a / 2)]; };
 const typeHot = a => (a.type === 'titan' ? GLX.linHex(sector().glow) : a.type === 'icy' ? [0.35, 0.75, 1] : a.type === 'crystalline' ? HOT.pink : a.type === 'treasure' || a.rich ? HOT.gold : HOT.fire);
-const farList = [];
+const farList = [], bolt = { t: 3, k: 0, x: 0, y: 0 };
+// What drifts in the distance in each sector: material, share of the rocks, shape
+const PLACE = { rust: { mat: 0, mix: 0 }, frost: { mat: 1, mix: 0.75 }, prism: { mat: 8, mix: 0.45, sh: [0.3, 0.3, 1.3] }, ember: { mat: 2, mix: 0.7, heat: 0.55 }, grave: { mat: 6, mix: 0.7, sh: [1.2, 0.8, 0.3] }, giants: { mat: 0, mix: 0, big: 1.9 } };
+const WRECKS = [{ t: 2, u: 0.8, v: 0.25, z: 0.5, a: 0.6, w: 0.006 }, { t: 0, u: 0.16, v: 0.72, z: 0.55, a: 2.2, w: -0.012 }, { t: 3, u: 0.55, v: -0.1, z: 0.3, a: -0.4, w: 0.004 }, { t: 1, u: 0.32, v: 0.4, z: 0.32, a: 1.1, w: 0.015 }];
 
 function glSky() {
   const W = TUNING.W, H = TUNING.H, rush = clamp((G.starSpeed - 60) / 840, 0, 1), streak = Math.max(0, G.starSpeed - 60) * 0.05, back = (GLX.back = []), dt = G.paused ? 0 : 1 / 60;
   G.stars.forEach((s, i) => { const tw = 0.7 + 0.3 * Math.sin(G.time * (1 + s.z * 2) + i), c = i % 5 === 0 ? [1, 0.72, 0.5] : i % 5 === 1 ? [0.6, 0.78, 1] : [0.9, 0.94, 1], k = s.z * s.z * s.z * 0.9 * tw + 0.05; if (streak > 1) back.push([s.x, s.y - streak * s.z / 2, streak * s.z / 2 + 2, 1 + s.z * 1.3, 1.5708, 0, 0, 0, ...c, k * 1.6, 2, 0, 0, 0]); else back.push([s.x, s.y, 1.5 + s.z * 3, 1.5 + s.z * 3, 0, 0, 0, 0, ...c, k * 1.7, 0, 0, 0, 0]); if (s.z > 0.93 && streak < 1) back.push([s.x, s.y, 15, 15, 0, 0, 0, 0, ...c, 0.42 * tw, 3, 0, 0, 0]); });
   if (!farList.length) for (let i = 0; i < 24; i++) farList.push({ u: Math.random(), v: Math.random(), z: 0.08 + Math.pow(Math.random(), 2.2) * 0.92, a: Math.random() * 6, w: (Math.random() - 0.5) * 0.7, x: Math.random() - 0.5, y: Math.random() - 0.5, s: Math.random() * 40, sh: [0.8 + Math.random() * 0.5, 0.7 + Math.random() * 0.4, 0.8 + Math.random() * 0.4] });
-  for (const r of farList) { r.v += dt * r.z * (0.006 + rush * 1.2); r.u += dt * r.z * 0.004; if (r.v > 1) { r.v -= 1; r.u = Math.random(); } if (r.u > 1) r.u -= 1; r.a += r.w * dt; GLX.chunk(r.u * (W + 120) - 60, r.v * (H + 120) - 60, r.z * 100, 3 + r.z * 24, quat(r.x, r.y, 0.6, r.a), 0, r.s, 0, 1.52 + (1 - r.z) * 0.42, r.sh, 1.6); }
+  for (const r of farList) { r.v += dt * r.z * (0.006 + rush * 1.2); r.u += dt * r.z * 0.004; if (r.v > 1) { r.v -= 1; r.u = Math.random(); } if (r.u > 1) r.u -= 1; r.a += r.w * dt; const P = PLACE[sector().id], big = P.big || 1, wreck = P.mat === 6; GLX.chunk(r.u * (W + 120) - 60, r.v * (H + 120) - 60, r.z * 100, (3 + r.z * 24) * big, quat(r.x, r.y, 0.6, r.a), r.s % 10 < P.mix * 10 ? P.mat : 0, r.s, P.heat && r.s % 3 < 1 ? P.heat : 0, 1.5 + (1 - r.z) * 0.44, r.s % 10 < P.mix * 10 && P.sh ? (wreck && r.s % 2 < 1 ? [1.9, 0.5, 0.22] : P.sh) : r.sh, 1.6); }
+  if (sector().id === 'grave') WRECKS.forEach((q, i) => { q.v += dt * q.z * (0.004 + rush * 0.7); if (q.v > 1.25) { q.v = -0.25; q.u = Math.random(); } GLX.model(q.t, GLX.matrix(0.9 + q.z, 0.5, q.a + G.time * q.w), q.u * W, q.v * H, 0, q.z, { far: 1, paint: 'grave', dim: 0.10 + q.z * 0.16, eng: [0, 0, 0] }); });
+  if (sector().id === 'ember') { bolt.t -= dt; if (bolt.t < 0) { bolt.t = rand(2.5, 7); bolt.x = rand(0, W); bolt.y = rand(0, H * 0.8); bolt.k = 1; } bolt.k = Math.max(0, bolt.k - dt * 3.2); if (bolt.k > 0 && S.settings.flash) { const f = bolt.k * (0.6 + 0.4 * Math.sin(G.time * 70)); back.push([bolt.x, bolt.y, 340, 210, 0.4, 0, 0, 0, 1, 0.42, 0.14, 0.32 * f, 0, 0, 0, 0], [bolt.x + 60, bolt.y + 30, 130, 80, -0.3, 0, 0, 0, 1, 0.7, 0.4, 0.5 * f, 0, 0, 0, 0]); } }
 }
-function glRock(a, x, y) {
-  const s = astScale(a) * (1 + a.wobble * 0.02); a.rot = 0; if (a.maxHp > 1 && a.hp < a.maxHp * 0.16 && S.settings.shake) { x += rand(-1.4, 1.4); y += rand(-1.4, 1.4); } GLX.rocks.push({ a, x, y, s });
-  const g = typeHot(a), p = 0.8 + 0.2 * Math.sin(G.time * 3), k = a.type === 'titan' ? 0.16 : a.type === 'crystalline' ? 0.10 : a.type === 'treasure' ? 0.10 : a.rich ? 0.07 : 0; if (k) { GLX.parts.push([x, y, s * 2, s * 2, 0, 0, 0, 0, ...g, k * p, 0, 0, 0, 1]); GLX.light(x, y, 40, s * 3.4, g, k * 5 * p); }
+function glRock(a, x, y, far = 1, fog = 0) {
+  const s = astScale(a) * (1 + a.wobble * 0.02) * far; a.rot = 0; if (a.maxHp > 1 && a.hp < a.maxHp * 0.16 && S.settings.shake) { x += rand(-1.4, 1.4); y += rand(-1.4, 1.4); } GLX.rocks.push({ a, x, y, s, fog });
+  const g = typeHot(a), p = 0.8 + 0.2 * Math.sin(G.time * 3), k = fog > 0.5 ? 0 : a.type === 'titan' ? 0.12 : a.type === 'crystalline' ? 0.10 : a.type === 'treasure' ? 0.07 : a.rich ? 0.07 : 0; if (k) { GLX.parts.push([x, y, s * 2, s * 2, 0, 0, 0, 0, ...g, k * p, 0, 0, 0, 1]); GLX.light(x, y, 40, s * 3.4, g, k * 3.6 * p); }
   const deep = clamp((1 - a.hp / a.maxHp - 0.5) * 2, 0, 1); if (deep > 0) GLX.light(x, y, 60, s * 2.6, g, deep * 1.2);
 }
 function glPlates(a) {
@@ -3299,31 +3526,41 @@ function glMineUpdate(a, s, T, dt) {
 }
 function glMineDraw(a) {
   const T = turretPos(), m = toolMult(S.tool, a.type), pw = m >= 1.5 ? 1 : m < 1 ? 0.55 : 0.78, n = T.length, lk = Math.min(1, 1.7 / n + 0.25), res = GLX.linHex(RES[resOf(a)] ? RES[resOf(a)].color : '#c4beb6'); GLX.sonic = 0;
-  if (S.tool === 'laser') G.fx.cuts.forEach((c, i) => { const t = T[i]; if (!c.pos || !t) return; const d = Math.hypot(c.pos.x - t.x, c.pos.y - t.y), k = 26 / d, x = t.x + (c.pos.x - t.x) * k, y = t.y + (c.pos.y - t.y) * k, f = 0.85 + 0.15 * Math.sin(G.time * 31 + i); GLX.beam(0, x, y, c.pos.x, c.pos.y, 8 * pw + 2, 6 * pw + 2, HOT.cyan, f * (0.6 + 0.4 * pw), i, 6); GLX.glow(c.pos.x, c.pos.y, 26, HOT.cyan, 0.5 * f); GLX.glow(c.pos.x, c.pos.y, 7, HOT.white, 3.2 * f); GLX.part(3, c.pos.x, c.pos.y, 30, 30, G.time * 0.7 + i, [0.6, 0.9, 1], 0.8 * f); GLX.glow(x, y, 11, HOT.cyan, 0.7); GLX.light(c.pos.x, c.pos.y, 30, 200, HOT.cyan, 3.6 * lk * f); GLX.light(x, y - 4, 24, 100, HOT.cyan, 1.3 * lk); });
+  if (S.tool === 'laser') G.fx.cuts.forEach((c, i) => { const t = T[i]; if (!c.pos || !t) return; const d = Math.hypot(c.pos.x - t.x, c.pos.y - t.y), k = muzzle() / d, x = t.x + (c.pos.x - t.x) * k, y = t.y + (c.pos.y - t.y) * k, f = 0.85 + 0.15 * Math.sin(G.time * 31 + i); GLX.beam(0, x, y, c.pos.x, c.pos.y, 8 * pw + 2, 6 * pw + 2, HOT.cyan, f * (0.6 + 0.4 * pw), i, 6); GLX.glow(c.pos.x, c.pos.y, 26, HOT.cyan, 0.5 * f); GLX.glow(c.pos.x, c.pos.y, 7, HOT.white, 3.2 * f); GLX.part(3, c.pos.x, c.pos.y, 30, 30, G.time * 0.7 + i, [0.6, 0.9, 1], 0.8 * f); GLX.glow(x, y, 11, HOT.cyan, 0.7); GLX.light(c.pos.x, c.pos.y, 30, 200, HOT.cyan, 3.6 * lk * f); GLX.light(x, y - 4, 24, 100, HOT.cyan, 1.3 * lk); });
   else {
     const tg = mineTargets(); T.forEach((t, i) => {
-      const p = tg[i], d = Math.hypot(p.x - t.x, p.y - t.y) || 1, ux = (p.x - t.x) / d, uy = (p.y - t.y) / d, x = t.x + ux * 24, y = t.y + uy * 24, f = 0.8 + 0.2 * Math.random();
-      if (S.tool === 'drill') { const q = G.fx.probe, jx = q >= 1 ? rand(-1.2, 1.2) : 0, tx = t.x + (p.x - t.x) * q + jx, ty = t.y + (p.y - t.y) * q + jx; GLX.beam(3, t.x + ux * 12, t.y + uy * 12, tx - ux * 34, ty - uy * 34, 5, 4.4, res, q >= 1 ? 1 : 0, i); GLX.beam(3, tx - ux * 42, ty - uy * 42, tx - ux * 24, ty - uy * 24, 9.5, 10.5, res, 0, i); GLX.beam(4, tx - ux * 25, ty - uy * 25, tx + ux * 7, ty + uy * 7, 9.5, 0.8, res, q >= 1 ? pw : 0, i); if (q >= 1) { GLX.glow(tx, ty, 18, HOT.fire, 0.4 * f); GLX.light(tx, ty, 28, 130, HOT.fire, 2.2 * lk * f); } }
+      const p = tg[i], d = Math.hypot(p.x - t.x, p.y - t.y) || 1, ux = (p.x - t.x) / d, uy = (p.y - t.y) / d, x = t.x + ux * muzzle(), y = t.y + uy * muzzle(), f = 0.8 + 0.2 * Math.random();
+      if (S.tool === 'drill') { const q = G.fx.probe, jx = q >= 1 ? rand(-1.2, 1.2) : 0, tx = t.x + (p.x - t.x) * q + jx, ty = t.y + (p.y - t.y) * q + jx; const bs = n < 2 ? 2.4 : n < 3 ? 2.1 : n < 5 ? 1.8 : 1.6, bk = 27 * bs - 9; GLX.beam(3, x - ux * 6, y - uy * 6, tx - ux * (bk + 10), ty - uy * (bk + 10), 3.4 * bs, 3.1 * bs, res, q >= 1 ? 1 : 0, i); GLX.beam(3, tx - ux * (bk + 14), ty - uy * (bk + 14), tx - ux * bk, ty - uy * bk, 4.6 * bs, 5.2 * bs, res, 0, i); GLX.model('bit', GLX.twist(GLX.aim(shipPose().R, Math.atan2(uy, ux)), q >= 1 ? -G.time * 26 : 0), tx + ux * 9, ty + uy * 9, 175, bs, { group: 0 }); if (q >= 1) { GLX.glow(tx, ty, 18, HOT.fire, 0.4 * f); GLX.light(tx, ty, 28, 130, HOT.fire, 2.2 * lk * f); } }
       else if (S.tool === 'lance') { GLX.beam(1, x, y, p.x + ux * 10, p.y + uy * 10, 8, 19 * (0.7 + 0.3 * pw), HOT.fire, (0.75 + 0.25 * pw) * (0.55 + 0.45 * lk), i); GLX.glow(x, y, 17, HOT.fire, 0.8 * f); GLX.glow(p.x, p.y, 40, HOT.fire, 0.32 * f * pw * lk); GLX.glow(p.x, p.y, 13, [1, 0.7, 0.35], 1.1 * f * lk); GLX.light(p.x, p.y, 40, 260, HOT.fire, 4 * lk * f); GLX.light(x, y, 26, 150, HOT.fire, 1.6 * lk * f); if (i === Math.floor(n / 2)) GLX.hz = [p.x, p.y, 120, 2.6]; }
       else { const pu = 0.65 + 0.35 * Math.sin(G.time * 13 + i); GLX.sonic = 0.55 + 0.45 * pw; GLX.beam(2, x, y, p.x, p.y, 11, 34, HOT.pink, 0.8 * pw + 0.2, i); GLX.glow(x, y, 16, HOT.pink, 0.6 * pu); GLX.glow(p.x, p.y, 40, HOT.pink, 0.16 * pu); GLX.light(p.x, p.y, 40, 240, HOT.pink, 2.1 * lk * pu); GLX.light(x, y, 26, 120, HOT.pink, 1.1 * lk * pu); }
     });
   }
 }
 function glWeak() {
-  const eye = 1 + 0.3 * relic('eye'); for (const w of G.weak) { const x = AST.x + w.ox, y = AST.y + w.oy, k = 1 - w.t / w.life, a = Math.min(1, w.t * 8), pu = (1 + 0.15 * Math.sin(G.time * 14 + w.seed)) * eye, c = w.gold ? [1, 0.5, 0.05] : [1, 0.72, 0.26], q = w.gold ? 1.3 : 1; GLX.glow(x, y, 32 * pu * q, c, 0.75 * a); GLX.glow(x, y, 11 * pu * q, [1, 0.85, 0.5], 2.6 * a); GLX.part(3, x, y, 36 * pu * q, 36 * pu * q, w.gold ? G.time : 0.785, [1, 0.85, 0.5], 2.2 * a); const r = 17 + 26 * k; GLX.part(4, x, y, r, r, 0, c, (0.7 + 0.9 * (1 - k)) * a, 3.4 / r); GLX.light(x, y, 26, 150 * q, c, 2.5 * a); if (w.gold) GLX.part(3, x, y, 58, 58, -G.time * 0.8, [1, 0.55, 0.1], 1.8 * a); }
+  const eye = 1 + 0.3 * relic('eye'); for (const w of G.weak) { const x = AST.x + w.ox, y = AST.y + w.oy, k = 1 - w.t / w.life, a = Math.min(1, w.t * 8), pu = (1 + 0.15 * Math.sin(G.time * 14 + w.seed)) * eye, c = w.gold ? [1, 0.5, 0.05] : [1, 0.72, 0.26], q = w.gold ? 1.3 : 1; GLX.glow(x, y, 27 * pu * q, c, 0.55 * a); GLX.glow(x, y, 9 * pu * q, [1, 0.85, 0.5], 2.1 * a); GLX.part(3, x, y, 36 * pu * q, 36 * pu * q, w.gold ? G.time : 0.785, [1, 0.85, 0.5], 2.2 * a); const r = 17 + 26 * k; GLX.part(4, x, y, r, r, 0, c, (0.7 + 0.9 * (1 - k)) * a, 3.4 / r); GLX.light(x, y, 26, 130 * q, c, 1.5 * a); if (w.gold) GLX.part(3, x, y, 58, 58, -G.time * 0.8, [1, 0.55, 0.1], 1.8 * a); }
 }
+// The ship's pose this frame: a 3/4 view that sways, banks into the flight and shudders when the guns bite
+function shipPose() {
+  const t = G.time, tr = G.phase === 'travel', tier = hullTier(), sw = CALM ? 0.3 : 1; if (shipPose.t === t && shipPose.k === tier) return shipPose.v;
+  shipPose.b = (shipPose.b || 0) + ((tr ? 1 : 0) - (shipPose.b || 0)) * 0.04; const b = shipPose.b; shipPose.t = t; shipPose.k = tier;
+  return (shipPose.v = { R: GLX.matrix(Fleet.TILT + sw * 0.035 * Math.sin(t * 0.83) - b * 0.10, sw * [0.085, 0.07, 0.03, 0.018][tier] * Math.sin(t * 0.61 + 1) + b * [0.16, 0.12, 0.03, 0.015][tier] * Math.sin(t * 1.1), sw * 0.012 * Math.sin(t * 0.47)), x: SHIP.x, y: SHIP.y + Math.sin(t * 1.6) * 4 });
+}
+const shipPoint = p => { const v = shipPose(), q = GLX.apply(v.R, p); return { x: v.x + q[0] * SHIP.k, y: v.y + q[1] * SHIP.k, z: q[2] * SHIP.k }; };
+const gunSize = () => 1 + 0.016 * lvl('power'), muzzle = () => 31 * SHIP.k * [1, 1.02, 1.12, 1.2][hullTier()] * gunSize();
 function glShip() {
-  const bob = Math.sin(G.time * 1.6) * 4, tr = G.phase === 'travel', tier = hullTier(), g = geom(), k = SHIP.k, tl = lvl('thruster'), X = SHIP.x, Y = SHIP.y + bob, len = (tr ? 64 + tl * 15 : 15 + tl * 4), col = tl > 2 ? [0.28, 0.42, 1] : [0.2, 0.55, 1];
-  g.engines.forEach(([fx, fy, fw, f, dir], i) => { const L = len * f * (0.92 + Math.random() * 0.16), side = dir === 'L', x = X + k * fx, y = Y + k * fy; GLX.beam(5, x, y, x - (side ? k * L * 1.5 : 0), y + (side ? 0 : k * L * 1.5), k * fw * 1.35, k * fw * 1.5, col, tr ? 1.5 : 0.85, i); GLX.glow(x, y, k * fw * (tr ? 5.5 : 3), col, tr ? 0.7 : 0.25); if (i < 3) GLX.light(x - (side ? 14 : 0), y + (side ? 0 : 14), 20, tr ? 150 : 80, col, tr ? 2 : 0.7); });
-  GLX.parts.push([X, Y + 6, k * [70, 90, 190, 400][tier], k * [90, 100, 80, 90][tier], 0, 0, 0, 0, 0, 0, 0, 0.28, 5, 0, 0, 1]);
-  GLX.sprite(tier, X, Y, k, 0, { flash: G.shipGlow * 0.25 }); if (G.shipGlow > 0) GLX.glow(X, Y, k * 130, HOT.gold, G.shipGlow * 0.6);
-  const mining = G.phase === 'mining' && G.ast, tg = mining ? mineTargets() : null, T = turretPos(), pop = (1 - 0.4 * (G.toolSwap / 0.25)) * (g.ts || 1); T.forEach((t, i) => GLX.sprite('t_' + S.tool, t.x, t.y, k * pop, tg && tg[i] ? Math.atan2(tg[i].y - t.y, tg[i].x - t.x) + Math.PI / 2 : 0, { live: true, layer: 1 }));
-  const full = G.heat >= TUNING.heat.max; if (full && g.vents) { const [vx, vy, vw] = g.vents; GLX.light(X + k * (vx + vw / 2), Y + k * vy, 22, 170, HOT.cyan, 1.6 + 0.6 * Math.sin(G.time * 6)); }
+  const v = shipPose(), tr = G.phase === 'travel', tier = hullTier(), k = SHIP.k, tl = lvl('thruster'), len = tr ? 64 + tl * 15 : 15 + tl * 4, col = tl > 2 ? [0.28, 0.42, 1] : [0.2, 0.55, 1], side = tier > 1;
+  Fleet.ENGINES[tier].forEach(([x, y, z, r], i) => { const p = shipPoint([x, y, z]), f = r / 8 * (tier > 1 ? 0.75 : 1), L = len * f * (0.92 + Math.random() * 0.16) * k * 1.4; GLX.beam(5, p.x, p.y, p.x - (side ? L : 0), p.y + (side ? 0 : L), k * r * 1.05, k * r * 1.2, col, tr ? 1.5 : 0.85, i); GLX.glow(p.x, p.y, k * r * (tr ? 3 : 1.8), col, tr ? 0.7 : 0.3); if (i < 3) GLX.light(p.x - (side ? 14 : 0), p.y + (side ? 0 : 14), 30, k * r * (tr ? 16 : 10), col, tr ? 2 : 0.8); });
+  const mining = G.phase === 'mining' && G.ast, tg = mining ? mineTargets() : null, T = turretPos(), full = G.heat >= TUNING.heat.max; shipPose.a = shipPose.a || [];
+  const aims = T.map((t, i) => { const want = tg && tg[i] ? Math.atan2(tg[i].y - t.y, tg[i].x - t.x) : -1.5708 + 0.25 * Math.sin(G.time * 0.7 + i), a = shipPose.a[i] ?? want, d = Math.atan2(Math.sin(want - a), Math.cos(want - a)); return (shipPose.a[i] = mining ? a + d * 0.35 : a + d * 0.06); });
+  for (const m of GLX.parts3(tier, v.R, v.x, v.y, k, null, { aims, toolId: S.tool, noBit: !!tg, tool: GLX.linHex(TUNING.tools[S.tool].color), scan: GLX.linHex(SCANNERS[S.scanner].color), gun: gunSize(), pop: 1 - 0.4 * (G.toolSwap / 0.25), dish: 0.9 + 0.15 * lvl('scantier'), spin: G.time * 0.7, flash: G.shipGlow * 0.18, eng: col.map(c => c * (tr ? 5 : 2.6)) })) GLX.model(m.key, m.R, m.x, m.y, m.z, m.s, { ...m, group: 1 });
+  if (G.shipGlow > 0) GLX.glow(v.x, v.y, k * 130, HOT.gold, G.shipGlow * 0.4);
+  const d = shipPoint(Fleet.MOUNT[tier].dish), sc = GLX.linHex(SCANNERS[S.scanner].color), ph = (G.time % 2.4) / 2.4; if (ph < 0.7) GLX.part(4, d.x, d.y, k * (8 + ph * 46), k * (8 + ph * 46), 0, sc, 0.16 * (1 - ph / 0.7), 0.05);
+  if (full) { const p = 0.7 + 0.3 * Math.sin(G.time * 6); T.forEach(t => GLX.glow(t.x, t.y, 24 * k, HOT.cyan, 0.45 * p)); GLX.light(v.x, v.y - 30, 60, 200, HOT.cyan, 0.9 * p); }
 }
 function glExtras() {
   const mining = G.phase === 'mining' && G.ast;
-  for (const d of G.drones) { const ang = mining ? Math.atan2(AST.y - d.y, AST.x - d.x) : -Math.PI / 2; GLX.sprite('drone', d.x, d.y, 1.45, ang + Math.PI / 2, { live: true, layer: 1 }); GLX.glow(d.x - Math.cos(ang) * 14, d.y - Math.sin(ang) * 14, 12, HOT.blue, 1.4); if (mining) { const s = astScale(G.ast), ex = AST.x - Math.cos(ang) * s * 0.72, ey = AST.y - Math.sin(ang) * s * 0.72; GLX.beam(6, d.x + Math.cos(ang) * 15, d.y + Math.sin(ang) * 15, ex, ey, 2.6, 3.6, HOT.green, 0.5 + 0.2 * Math.sin(G.time * 12 + d.ang), 0, 2, 1); GLX.glow(ex, ey, 15, HOT.green, 0.8); if (d.zap > 0) { GLX.beam(6, d.x, d.y, d.zapX, d.zapY, 3, 8, HOT.gold, d.zap * 6, 0, 3, 2); GLX.light(d.zapX, d.zapY, 30, 140, HOT.gold, d.zap * 14); } } }
-  if (G.raid) for (const r of G.raid.ships) { if (r.dead || r.delay > 0) continue; const s = r.big ? 1.9 : 1.15; GLX.beam(5, r.x - Math.cos(r.ang) * 13 * s, r.y - Math.sin(r.ang) * 13 * s, r.x - Math.cos(r.ang) * 50 * s, r.y - Math.sin(r.ang) * 50 * s, 6 * s, 5 * s, HOT.red, 1.3, r.ph, 0, 1); GLX.sprite(r.big ? 'bigraider' : 'raider', r.x, r.y, s, r.ang, { live: true, layer: 1, flash: r.flash }); GLX.glow(r.x - Math.cos(r.ang) * 15 * s, r.y - Math.sin(r.ang) * 15 * s, 18 * s, HOT.red, 1.1); }
+  for (const d of G.drones) { const ang = mining ? Math.atan2(AST.y - d.y, AST.x - d.x) : -Math.PI / 2; GLX.model('drone', GLX.matrix(0.5, 0.25 * Math.sin(G.time * 2 + d.ang), ang + Math.PI / 2), d.x, d.y, 60, 1.5, { eng: [0.5, 1.6, 3] }); GLX.glow(d.x - Math.cos(ang) * 14, d.y - Math.sin(ang) * 14, 12, HOT.blue, 1.4); if (mining) { const s = astScale(G.ast), ex = AST.x - Math.cos(ang) * s * 0.72, ey = AST.y - Math.sin(ang) * s * 0.72; GLX.beam(6, d.x + Math.cos(ang) * 15, d.y + Math.sin(ang) * 15, ex, ey, 2.6, 3.6, HOT.green, 0.5 + 0.2 * Math.sin(G.time * 12 + d.ang), 0, 2, 1); GLX.glow(ex, ey, 15, HOT.green, 0.8); if (d.zap > 0) { GLX.beam(6, d.x, d.y, d.zapX, d.zapY, 3, 8, HOT.gold, d.zap * 6, 0, 3, 2); GLX.light(d.zapX, d.zapY, 30, 140, HOT.gold, d.zap * 14); } } }
+  if (G.raid) for (const r of G.raid.ships) { if (r.dead || r.delay > 0) continue; const s = r.big ? 1.9 : 1.15; GLX.beam(5, r.x - Math.cos(r.ang) * 13 * s, r.y - Math.sin(r.ang) * 13 * s, r.x - Math.cos(r.ang) * 50 * s, r.y - Math.sin(r.ang) * 50 * s, 6 * s, 5 * s, HOT.red, 1.3, r.ph, 0, 1); GLX.model('raider', GLX.matrix(0.45, 0.35 * Math.sin(G.time * 2.3 + r.ph), r.ang), r.x, r.y, 90, s * 1.08, { flash: r.flash * 0.7, eng: [4, 0.9, 0.2] }); GLX.glow(r.x - Math.cos(r.ang) * 15 * s, r.y - Math.sin(r.ang) * 15 * s, 18 * s, HOT.red, 1.1); }
   for (const s of G.shots) { const k = 1 - s.t / 0.18; GLX.beam(6, s.x0, s.y0, s.x1, s.y1, 5 * k, 8 * k, HOT.gold, 2.4 * k, 0, 3, 2); GLX.glow(s.x1, s.y1, 44, HOT.gold, 2.4 * k); GLX.light(s.x1, s.y1, 30, 210, HOT.gold, 3.5 * k); GLX.light(s.x0, s.y0, 30, 130, HOT.gold, 2 * k); }
   for (const d of G.debris) { GLX.chunk(d.x, d.y, 60, d.r * 1.15, quat(0.4, 0.7, 0.5, d.rot * 1.4), 5, d.r * 1.7, 0.35, 0, [1, 0.85, 0.95], 1.3); GLX.glow(d.x, d.y, d.r * 2.4, GLX.linHex(sector().glow), 0.25); }
   if (G.burst) { const b = G.burst, k = b.t / 0.55; if (k >= 1) G.burst = null; else { const q = (1 - k) * (1 - k), f = S.settings.flash ? 1 : 0.35, c = GLX.linHex(b.col); GLX.glow(AST.x, AST.y, b.r * (1.6 + k * 1.6), c, 0.8 * q * f); GLX.glow(AST.x, AST.y, b.r * 0.85, HOT.white, 2.6 * q * q * f); GLX.light(AST.x, AST.y, 90, b.r * 6, c, 5 * q * f); GLX.part(4, AST.x, AST.y, b.r * (0.8 + easeOut(k) * 2.2), b.r * (0.8 + easeOut(k) * 2.2), 0, c, 0.7 * q, 0.05); } }
@@ -3344,7 +3581,7 @@ function glParticles() {
 // ---- Breaking, in 3D: the same seams the shader draws decide which pieces fly
 function glThrow(a, dir, size, power, solid) {
   const s = astScale(a), d = Math.atan2(dir[1], dir[0]) + rand(-0.3, 0.3), flat = Math.hypot(dir[0], dir[1]), v = rand(230, 470) * (0.3 + flat * 0.8) * INSIDE[a.type].fling * power, M = GLX.MAT[a.type];
-  spawnParticle({ kind: 'chunk', x: AST.x + dir[0] * s * 0.82, y: AST.y + dir[1] * s * 0.82, z: dir[2] * s * 0.6, vz: dir[2] * rand(90, 420) * power, vx: Math.cos(d) * v, vy: Math.sin(d) * v, life: rand(1.5, 2.6), size, mat: M, heat: a.type === 'metallic' || a.type === 'titan' ? rand(0.5, 1) : a.type === 'rocky' ? 0.12 : 0, drag: 1.7, av: rand(-3.4, 3.4), sh: [rand(0.85, 1.2), rand(0.75, 1.1), rand(0.45, 0.75)], big: true, solid, trail: INSIDE[a.type].dust });
+  spawnParticle({ kind: 'chunk', x: AST.x + dir[0] * s * 0.82, y: AST.y + dir[1] * s * 0.82, z: dir[2] * s * 0.6, vz: dir[2] * rand(90, 420) * power, vx: Math.cos(d) * v, vy: Math.sin(d) * v, life: rand(1.5, 2.6), size, mat: M, heat: a.type === 'metallic' || a.type === 'titan' ? rand(0.5, 1) : 0, drag: 1.7, av: rand(-3.4, 3.4), sh: [rand(0.85, 1.2), rand(0.75, 1.1), rand(0.45, 0.75)], big: true, solid, trail: INSIDE[a.type].dust });
 }
 function glPop(a, prefer) {
   const g = GLX.state(a), n = g.seeds.length; if (g.pop.reduce((v, p) => v + p, 0) >= n * (a.type === 'titan' ? 0.6 : 0.42)) return null; let best = -1, bs = 9, bw = null;
@@ -3360,13 +3597,14 @@ function glShatter(a) {
 function glWorld(sx, sy) {
   GLX.cam = [CAM.cx, CAM.cy, G.zoom, sx, sy]; glSky();
   if (G.phase === 'mining' && G.ast) { glRock(G.ast, AST.x, AST.y); if (G.ast.type === 'titan') glPlates(G.ast); glMineDraw(G.ast); glWeak(); }
-  else if (G.next) { GLX.sonic = 0; if (G.escapeFx) glRock(G.escapeFx.a, AST.x + G.escapeFx.t * 260, AST.y - G.escapeFx.t * G.escapeFx.t * 500); const tt = travelTime(), p = clamp((G.travelT - tt * 0.55) / (tt * 0.45), 0, 1); if (p > 0) glRock(G.next, AST.x, -160 + (AST.y + 160) * easeOut(p)); }
+  else if (G.next) { GLX.sonic = 0; if (G.escapeFx) glRock(G.escapeFx.a, AST.x + G.escapeFx.t * 260, AST.y - G.escapeFx.t * G.escapeFx.t * 500); const tt = travelTime(), p = clamp((G.travelT - tt * 0.28) / (tt * 0.72), 0, 1); if (p > 0) { const d = Math.pow(1 - p, 1.5), k = 1 / (1 + 11 * d), side = (G.next.seed % 2 ? 1 : -1) * 150; glRock(G.next, AST.x + side * d, AST.y - 150 * Math.pow(d, 0.7) * (1 - 0.3 * d), k, clamp(d * 1.5 + 0.05 * (1 - p), 0, 0.93)); } }   // it grows out of the distance
   glShip(); glExtras(); glParticles(); for (const f of G.flyers) if (f.t > 0 && f.t < 0.1) GLX.glow(f.x0, f.y0, 22, GLX.linHex(RES[f.res].color), 1.2);
 }
 // ---- Picks the best level this machine can hold: first fewer pixels, then simpler, then the painted version
 const Gfx = { t: 0, n: 0, base: 0, step: 0, done: false, want: 2,
   apply() { this.want = S.settings.gfx ?? 2; GLX.res = this.want === 1 ? 0.7 : 1; GLX.set(this.want); this.step = 0; this.t = this.n = 0; this.base = 0; this.done = false; },
   frame(dt) {
+    GLX.poll();
     if (!GLX.on || this.done || document.hidden || G.paused || window.FORCE_GL || dt > 0.24) { this.t = this.n = 0; return; } this.t += dt; this.n++; if (this.t < 2.5) return; const fps = this.n / this.t; this.t = this.n = 0; if (this.skip === undefined) { this.skip = 1; return; }   // ignore the first moments
     if (fps > 50) { if (this.step) this.done = true; return; } if (this.step && fps < this.base * 1.12) { if (this.base < 24) { GLX.set(0); this.done = true; G.toasts.push({ t: 0, title: 'Switched to classic graphics', sub: 'So the game stays smooth. Change it when paused', col: '#efe7d6', star: true }); return; } GLX.res = this.want === 1 ? 0.7 : 1; GLX.level = this.want; this.done = true; return; }   // fewer pixels did not help, so pixels are not the limit
     this.base = fps; this.step++; if (this.step === 1) GLX.res *= 0.75; else if (this.step === 2) { GLX.level = 1; } else if (this.step === 3) GLX.res *= 0.72; else { if (fps < 30) GLX.set(0); this.done = true; }
