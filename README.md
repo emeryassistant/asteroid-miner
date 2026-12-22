@@ -10,7 +10,7 @@ It fits any window: desktop, a narrow side panel, or a phone either way up.
 - Click weak spots, raiders, Titan armour and falling debris
 - 1-4 or the bar at the bottom: swap tools and scanners
 - Click an upgrade you cannot afford yet to save up for it. Starred levels unlock an ability
-- Click a card under Next Rocks to choose what you mine next
+- Pick the next rock from the set on the left. The others are left behind
 - Space: Overdrive. B: buy the best upgrade. P: pause. M: mute
 - Pause > Hangar: paint jobs and medals
 

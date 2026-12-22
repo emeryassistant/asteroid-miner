@@ -76,7 +76,7 @@ const HULLS = [
   { name: 'Colossus',     turrets: 6, turretPower: 1.4, hpMult: 14, yieldMult: 42, rMult: 1.35, desc: 'A capital mining ship: 6 heavy strip miners.' },
 ];
 // Highest level of each upgrade that each hull can fit
-const PACE = { upg: 2.3, ref: 400, hull: [1.7, 4.1, 7.6] };
+const PACE = { upg: 2.6, ref: 400, hull: [1.8, 5.0, 9.6] };
 const CAPS = { thruster: [1, 2, 3, 4], heatsink: [1, 3, 4, 4], power: [3, 5, 7, 8], scantier: [0, 1, 2, 2], sensor: [1, 2, 2, 2], autofit: [0, 1, 2, 2], survey: [1, 2, 3, 3], dronebay: [0, 1, 3, 4], dronetune: [0, 1, 2, 2] };
 // Ship-unit geometry per hull: turret x positions and y, scanner dish, radiator mount x, engines [x, y, width, flame scale]
 const HULL_GEOM = [
@@ -224,7 +224,7 @@ const UPGRADES = [
     desc: l => `Fits the best tool ${TUNING.autofitDelay[l]}s after reaching a rock.`,
     cost: l => [{ iron: 110, ice: 125, copper: 100, crystal: 30 }, { iron: 600, ice: 650, copper: 450, crystal: 185 }][l], req: () => S.tools.includes('laser') && S.mined >= 10 },
   { id: 'scantier', max: 2, name: l => `Scanner Mk ${ROMAN[l + 1]}`,
-    desc: l => `Scanner bias x${TUNING.scanner.bias[l + 1]}; see ${TUNING.scanner.preview[l + 1]} asteroids ahead.`,
+    desc: l => `Scanner bias x${TUNING.scanner.bias[l + 1]}; choose from ${TUNING.scanner.preview[l + 1]} rocks each trip.`,
     cost: l => [{ iron: 100, copper: 45, ice: 75 }, { iron: 300, copper: 150, ice: 310, crystal: 30 }][l], req: () => S.scanners.length > 1 },
 ];
 function availableUpgrades() {
@@ -348,7 +348,7 @@ function initRuntime() {
   G = {
     raid: null, toasts: G ? G.toasts || [] : [], hangar: false, shots: [], spend: [], buyFx: null, slotFx: {}, inc: [], rate: {}, sling: 0, after: 0, critT: 2, scoop: null, shock: false, tip: null, debris: [], banner: null, relicPick: null, relicWait: 0, whiteout: 0, warp: null, twinT: 0,
     scene: G ? G.scene : 'title', paused: false, time: G ? G.time : 0,
-    phase: 'mining', ast: null, zoom: 1, sinceTreasure: 0, escapeFx: null, next: null, queue: [], travelT: 0, spawned: S.mined,
+    phase: 'mining', ast: null, zoom: 1, sel: 0, solo: false, escapeFx: null, next: null, queue: [], travelT: 0, spawned: S.mined,
     heat: 0, stall: 0, ventCd: 0, weak: [], weakTimer: TUNING.weak.firstDelay,
     combo: 0, comboT: 0, autoT: 0, drones: [], droneZapT: 3, hitstop: 0, shake: 0,
     particles: [], flyers: [], popups: [],
@@ -358,7 +358,7 @@ function initRuntime() {
     fx: { probe: 0, cuts: [] }, picker: null, buttons: [], mouse: { x: -1, y: -1 }, avail: [], hint: '', resetArm: 0, debug: G ? G.debug : false, fps: 60,
   };
   G.zoom = zoomTarget();
-  G.ast = titanDue() ? makeTitan() : genAsteroid();
+  if (titanDue()) G.ast = makeTitan(); else { dealRocks(); G.ast = G.queue[G.sel]; G.queue = []; }
   onArrive(G.ast, true);
   fillQueue();
 }
@@ -370,29 +370,22 @@ function makeStars() {
 // =====================================================================
 // 7. Asteroids
 // =====================================================================
-function genAsteroid() {
-  const i = G.spawned++;
-  let type, size, rich = false;
-  const TR = TUNING.treasure, SX = sector(), tx = SX.treasure || 1;
-  G.sinceTreasure++;
-  if (G.forceCrystal) {
-    G.forceCrystal = false; type = 'crystalline'; size = 'M';
-  } else if (i >= TR.fromSpawn && G.sinceTreasure >= TR.minGap / tx && (Math.random() < TR.chance * tx * (1 + 0.4 * perk('magnet')) || G.sinceTreasure >= TR.maxGap / tx - 3 * perk('magnet'))) {
-    G.sinceTreasure = 0; type = 'treasure'; size = 'L';
-  } else if (i < SCRIPT.length && !S.meta.jumps) {
-    [type, size, rich = false] = SCRIPT[i];
-  } else {
+// One rock. Whether it is a treasure, rich or special is decided once per trip by dealRocks, never here
+function genAsteroid({ i = 99, type, size, rich = false, trait = null } = {}) {
+  const SX = sector();
+  if (!type) {
     const w = { ...TUNING.typeWeights };
     for (const t in SX.w || {}) w[t] *= SX.w[t];
     if (hullTier() < 1 && !SX.crystal) w.crystalline = 0;
     for (const t of SCANNERS[S.scanner].boost) w[t] *= scanBias();
     type = pickWeighted(w);
+  }
+  if (!size) {
     const sw = { ...TUNING.sizeWeights };
     sw.L += 15 * lvl('survey'); sw.S = Math.max(5, sw.S - 8 * lvl('survey'));   // Survey Array: bigger rocks
     if (i < TUNING.largeFromSpawn) sw.L = 0;
     if (SX.giant) { sw.S = 3; sw.M = 14; sw.L = 83; }
     size = pickWeighted(sw);
-    rich = i >= TUNING.richFromSpawn && Math.random() < TUNING.richChance * (1 + 0.6 * lvl('survey'));   // Survey Array: more rich veins
   }
   const sz = TUNING.sizes[size], H = HULLS[hullTier()], rM = H.rMult || 1;
   const tough = (SX.hp || 1) * sectorTough();
@@ -408,13 +401,31 @@ function genAsteroid() {
     };
   }
   return {
-    type, size, rich, trait: rollTrait(i, type), maxHp: sz.hp * H.hpMult * tough, hp: sz.hp * H.hpMult * tough, r: sz.r * rM,
+    type, size, rich, trait, maxHp: sz.hp * H.hpMult * tough, hp: sz.hp * H.hpMult * tough, r: sz.r * rM,
     yield: Math.round(sz.yield * H.yieldMult * (rich ? TUNING.richMult : 1) * oreMult(type)), given: 0, chunk: 0,
     pts, craters, veins, cracks: [], seed: (Math.random() * 1e6) | 0, rot: 0, flash: 0, wobble: 0,
   };
 }
+// The choice for the next trip: one fixed set of rocks. Picking only moves the selection, so there is nothing to re-roll
+function dealRocks() {
+  const i = G.spawned++, TR = TUNING.treasure, tx = sector().treasure || 1, magnet = perk('magnet'); G.sel = 0; G.solo = true;
+  if (G.forceCrystal) { G.forceCrystal = false; G.queue = [genAsteroid({ i, type: 'crystalline', size: 'M' })]; return; }
+  const scripted = i < SCRIPT.length && !S.meta.jumps;
+  if (scripted && i < 5) { G.queue = [genAsteroid({ i, type: SCRIPT[i][0], size: SCRIPT[i][1] })]; return; }   // the first few rocks are set, then you choose
+  G.solo = false; const n = previewCount(), out = [scripted ? genAsteroid({ i, type: SCRIPT[i][0], size: SCRIPT[i][1], rich: !!SCRIPT[i][2] }) : genAsteroid({ i })];
+  while (out.length < n) { let a, tries = 0; do a = genAsteroid({ i }); while (++tries < 14 && (out.some(q => q.type === a.type && q.size === a.size) || (out.length === n - 1 && out.every(q => q.type === a.type)))); out.push(a); }
+  S.run.sinceTre = (S.run.sinceTre || 0) + 1; const since = S.run.sinceTre, any = () => Math.floor(Math.random() * n);
+  if (!scripted) {   // at most one of each kind of bonus per trip, however many rocks you can choose from
+    const again = (k, o) => { out[k] = genAsteroid({ i, type: out[k].type, size: out[k].size, rich: out[k].rich, trait: out[k].trait, ...o }); };
+    if (i >= TUNING.richFromSpawn && Math.random() < TUNING.richChance * (1 + 0.6 * lvl('survey'))) again(any(), { rich: true });
+    if (i >= 10 && Math.random() < 0.34) again(any(), { trait: Object.keys(TRAITS)[Math.floor(Math.random() * 3)] });
+    if (i >= TR.fromSpawn && since >= TR.minGap / tx && (Math.random() < TR.chance * tx * (1 + 0.4 * magnet) || since >= TR.maxGap / tx - 3 * magnet)) { const k = any(); out[k] = genAsteroid({ i, type: 'treasure', size: 'L' }); G.sel = k; S.run.sinceTre = 0; }
+  }
+  G.queue = out;
+}
 function fillQueue() {
-  while (G.queue.length < previewCount()) G.queue.push(genAsteroid());
+  if (!G.queue.length) dealRocks();
+  else if (!G.solo) while (G.queue.length < previewCount()) G.queue.push(genAsteroid({ i: G.spawned }));   // a better scanner adds a choice right away
 }
 function resetMiningFx() {
   G.fx.probe = 0;
@@ -424,8 +435,8 @@ function resetMiningFx() {
 function onArrive(a, silent) {
   resetMiningFx();
   G.autoT = 0;
-  if (relic('cracked') && a.type !== 'titan' && a.hp === a.maxHp) { a.hp *= 0.85; a.cracks.push(makeCrack(), makeCrack()); }
-  if (G.shock && a.type !== 'titan' && !silent) { a.hp -= a.maxHp * 0.12; a.cracks.push(makeCrack(), makeCrack()); a.flash = 0.6; }
+  if (relic('cracked') && a.type !== 'titan' && a.hp === a.maxHp) { a.hp *= 0.85; }
+  if (G.shock && a.type !== 'titan' && !silent) { a.hp -= a.maxHp * 0.12; a.flash = 0.6; }
   G.shock = false; if (bt('thruster', 4) && !silent) G.sling = 3;
   if (a.type === 'titan') { banner(titanKind().name.toUpperCase(), titanKind().tip, sector().glow, 4); sfx.shell(); addShake(10); }
   else if (!silent && a.type !== 'treasure') maybeRaid();
@@ -434,7 +445,7 @@ function onArrive(a, silent) {
   G.weakTimer = a.type === 'treasure' ? 0.4 : TUNING.weak.firstDelay;
   if (!silent) { sfx.arrive(); if (a.type === 'treasure') { [784, 988, 1175, 1568].forEach((f, i) => SFX.tone(f, 0.18, 'triangle', 0.06, null, i * 0.08)); popup(AST.x, AST.y - 160, 'TREASURE ASTEROID!', '#f2b83e', 28, 1.8); } }
 }
-const astScale = a => (a.type === 'titan' ? 1 - 0.09 * a.shell : 0.72 + 0.28 * (a.hp / a.maxHp)) * a.r;
+const astScale = a => (a.type === 'titan' ? 1 - 0.09 * a.shell : 0.84 + 0.16 * (a.hp / a.maxHp)) * a.r;
 
 function damage(amount) {
   const a = G.ast;
@@ -474,40 +485,20 @@ function materialBurst(type, x, y, ang, k = 1) {
     for (let i = 0; i < 3 * k; i++) spawnParticle({ x, y, vx: rand(-60, 60), vy: rand(-60, 60), life: rand(0.6, 1.1), size: rand(2, 3.5), color: '#ffb347', kind: 'plasma', drag: 1.5 });
   }
 }
-function shatterFragments(a) {   // the rock breaks into textured pieces of its own painted surface: an outer ring and a core
-  const s = astScale(a), n = a.pts.length, art = rockArt(a), k = s / a.r * art.k, glassy = a.type === 'icy' || a.type === 'crystalline' || a.type === 'treasure', c = Math.cos(a.rot), q = Math.sin(a.rot);
-  const mid = a.pts.map(p => p.r * rand(0.42, 0.62)), at = (i, f) => { const p = a.pts[i % n], r = (f || p.r * 1.08) * s; return [Math.cos(p.a) * r, Math.sin(p.a) * r]; };
-  const piece = (pts, slow) => {
-    const cx = pts.reduce((v, p) => v + p[0], 0) / pts.length, cy = pts.reduce((v, p) => v + p[1], 0) / pts.length, wx = cx * c - cy * q, wy = cx * q + cy * c, d = Math.atan2(wy, wx) + rand(-0.25, 0.25), sp = (glassy ? rand(220, 400) : rand(90, 230)) * slow;
-    spawnParticle({ x: AST.x + wx, y: AST.y + wy, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, life: glassy ? rand(0.6, 1) : rand(1, 1.7), kind: 'frag', rot: a.rot, spin: rand(-2.6, 2.6), pts: pts.map(([x, y]) => [x - cx, y - cy]), drag: 0.7, art, ax: -art.side / 2 * k - cx, ay: -art.side / 2 * k - cy, as: art.side * k, hot: a.type === 'metallic' || a.type === 'titan', glass: glassy });
-  };
-  for (let i = 0; i < n; i++) { piece([at(i, mid[i]), at(i), at(i + 1), at(i + 1, mid[(i + 1) % n])], 1); if (i % 2 === 0) piece([[rand(-0.1, 0.1) * s, rand(-0.1, 0.1) * s], at(i, mid[i]), at(i + 1, mid[(i + 1) % n]), at(i + 2, mid[(i + 2) % n])], 0.6); }
-}
 const treasureRes = () => { const ks = ['iron', 'ice', 'copper'].concat(hullTier() >= 1 ? ['crystal'] : []); return ks[Math.floor(Math.random() * ks.length)]; };
 const resOf = a => (a.type === 'treasure' || a.type === 'titan' ? treasureRes() : TYPES[a.type].res);
 function breakChunk(a) {
   const target = Math.floor(a.yield * a.chunk / TUNING.chunksPerAsteroid);
   const give = target - a.given;
   a.given = target;
-  const ang = Math.PI / 2 + rand(-1.3, 1.3);       // chunks come off the side facing the ship (below), mostly
+  const cell = popCell(a, Math.PI / 2 + (a.chunk % 2 ? 1 : -1) * rand(0.5, 2.3)), ang = cell ? cell.ang + a.rot : Math.PI / 2 + rand(-1.3, 1.3);   // a real piece, from either flank
   const s = astScale(a);
   const ex = AST.x + Math.cos(ang) * s * 0.9, ey = AST.y + Math.sin(ang) * s * 0.9;
   if (give > 0) addRes(resOf(a), give, ex, ey);
-  materialBurst(a.type, ex, ey, ang, 1);
-  // add a crack running inward from the edge
-  a.cracks.push(makeCrack());
+  materialBurst(a.type, ex, ey, ang, 0.7); puffs(a, ex + Math.cos(ang) * 22, ey + Math.sin(ang) * 22, 2, astScale(a) * 0.2, 90, 0.75);
   a.flash = 0.6; a.wobble = 1;
   addShake(TUNING.juice.shakeChunk);
   sfx.chunk(a.type);
-}
-function makeCrack() {
-  const ca = rand(0, 6.283);
-  const crack = [{ x: Math.cos(ca) * 0.95, y: Math.sin(ca) * 0.95 }];
-  for (let k = 1; k <= 4; k++) {
-    const d = 0.95 - k * 0.18;
-    crack.push({ x: Math.cos(ca + rand(-0.35, 0.35)) * d, y: Math.sin(ca + rand(-0.35, 0.35)) * d });
-  }
-  return crack;
 }
 function shatter(a) {
   const rest = a.yield - a.given;
@@ -554,7 +545,7 @@ function startTravel() {
   G.travelT = 0;
   G.ast = null;
   G.weak = [];
-  G.next = titanDue() ? makeTitan() : G.queue.shift();
+  if (titanDue()) G.next = makeTitan(); else { G.next = G.queue[G.sel] || G.queue[0]; G.queue = []; }
   fillQueue();
 }
 function arrive() {
@@ -878,8 +869,10 @@ function updateTravel(dt) {
   if (G.travelT >= travelTime()) arrive();
 }
 function updateFx(dt) {
+  if (G.burst) G.burst.t += dt;
   for (const p of G.particles) {
     p.life -= dt;
+    if (p.kind === 'piece') { p.tumble += p.tv * dt; if (G.phase === 'travel') p.vy += 330 * dt; if (Math.random() < dt * 3) spawnParticle({ x: p.x, y: p.y, vx: p.vx * 0.2, vy: p.vy * 0.2, life: 0.7, size: 7, color: p.trail, kind: 'steam', drag: 1 }); }
     const drag = p.drag || 0;
     p.vx -= p.vx * drag * dt; p.vy -= p.vy * drag * dt;
     p.vy += (p.grav || 0) * dt;
@@ -1034,6 +1027,7 @@ function renderPlay() {
   drawDebris();
   drawShip();
   drawRaid();
+  drawBurst();
   drawParticles();
   if (G.blast) { const k = G.blast.t / 0.45; if (k >= 1) G.blast = null; else { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = `rgba(127,224,255,${1 - k})`; ctx.lineWidth = 10 * (1 - k) + 2; ctx.beginPath(); ctx.arc(AST.x, AST.y, 40 + k * (G.blast.big ? 900 : 260), 0, 6.283); ctx.stroke(); ctx.restore(); G.blast.t += 1 / 60; } }
   ctx.restore();
@@ -1594,6 +1588,7 @@ function drawParticles() {
   for (const p of G.particles) {
     const k = p.life / p.max;
     ctx.globalAlpha = Math.min(1, k * 1.5);
+    if (p.kind === 'piece') { drawPiece(p, k); continue; }
     if (p.kind === 'rock') {
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
       ctx.fillStyle = p.color; ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.8);
@@ -1605,7 +1600,7 @@ function drawParticles() {
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
       ctx.beginPath(); p.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath();
       if (p.art) { ctx.save(); ctx.clip(); ctx.drawImage(p.art.base, p.ax, p.ay, p.as, p.as); ctx.restore(); ctx.strokeStyle = p.hot ? `rgba(255,${120 + 100 * k},60,${k})` : p.glass ? `rgba(255,255,255,${0.5 * k})` : 'rgba(0,0,0,0.4)'; ctx.lineWidth = p.hot ? 1 + 1.5 * k : 1; ctx.stroke(); ctx.restore(); continue; }
-      ctx.fillStyle = p.fill; ctx.fill();
+      ctx.fillStyle = p.fill; ctx.fill(); if (!p.glass) { const m = p.pts.length >> 1; ctx.save(); ctx.beginPath(); ctx.moveTo(0, 0); for (let i = 0; i <= m; i++) ctx.lineTo(p.pts[i][0], p.pts[i][1]); ctx.closePath(); ctx.fillStyle = 'rgba(255,240,215,0.24)'; ctx.fill(); ctx.beginPath(); ctx.moveTo(0, 0); for (let i = m; i < p.pts.length; i++) ctx.lineTo(p.pts[i][0], p.pts[i][1]); ctx.closePath(); ctx.fillStyle = 'rgba(0,0,0,0.32)'; ctx.fill(); ctx.restore(); ctx.beginPath(); p.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
       if (p.glass) {
         ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1; ctx.stroke();
       } else if (p.hot) {   // glowing edges cool from yellow-white to dull red
@@ -1622,9 +1617,8 @@ function drawParticles() {
       ctx.globalCompositeOperation = 'lighter';
       ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.6 + 0.4 * k), 0, 6.283); ctx.fill();
       ctx.globalCompositeOperation = 'source-over';
-    } else if (p.kind === 'steam') {
-      ctx.fillStyle = p.color; ctx.globalAlpha = k * 0.7;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (2 - k), 0, 6.283); ctx.fill();
+    } else if (p.kind === 'steam') {   // soft dust that spreads as it fades
+      const r = p.size * (2.900 - 1.5 * k); ctx.globalAlpha = Math.min(1, k * 1.3) * Math.min(1, (1 - k) * 8); ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.drawImage(dustSprite(p.color), -r, -r, r * 2, r * 2); ctx.restore();
     } else {
       ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 6.283); ctx.fill();
     }
@@ -1651,16 +1645,17 @@ function drawPopups() {
 }
 function drawLeftColumn() {
   if (!G.queue.length) return;
-  const n = Math.min(previewCount(), L.narrow && L.s > 1.4 ? 2 : L.compact ? 3 : 4), pick = G.queue.length > 1;
+  const n = G.queue.length, pick = n > 1;
   const small = L.compact || (L.narrow && L.PH < 900), ids = Object.keys(SHORT).filter(id => CAPS[id][hullTier()] > 0 || lvl(id) > 0).length, showShip = !(L.compact && !L.narrow), rackH = 42 + n * 56 + (showShip ? (small ? 60 : 64 + Math.ceil(ids / 5) * 44) : 4);
-  plate(-10, 130, 232, rackH, { tone: 'dark', bolts: false }); text('Next rocks', 14, 156, { size: 18, weight: 900 }); if (pick && !small) text('pick one', 208, 155, { size: 12, align: 'right', color: 'rgba(239,231,214,0.62)' });
+  plate(-10, 130, 232, rackH, { tone: 'dark', bolts: false }); text(pick ? 'Choose the next rock' : 'Next rock', 14, 156, { size: 18, weight: 900 });
   G.queue.slice(0, n).forEach((a, i) => {
-    const x = 14, y = 166 + i * 56, w = 196, h = 50, hov = pick && i > 0 && pointIn(G.mouse, x, y, w, h), gold = a.rich || a.type === 'treasure', art = rockArt(a), r = a.size === 'S' ? 28 : a.size === 'M' ? 37 : 46;
-    if (i === 0) { well(x, y, w, h); ctx.fillStyle = OCHRE; ctx.fillRect(x, y, 4, h); } else { key(x, y, w, h, { hov }); well(x + 5, y + 5, 46, 40); }   // the first is loaded, the others can be pressed
+    const x = 14, y = 166 + i * 56, w = 196, h = 50, sel = i === Math.min(G.sel, n - 1), hov = pointIn(G.mouse, x, y, w, h), gold = a.rich || a.type === 'treasure', art = rockArt(a), r = a.size === 'S' ? 28 : a.size === 'M' ? 37 : 46;
+    if (sel) { well(x, y, w, h); ctx.fillStyle = OCHRE; ctx.fillRect(x, y, 4, h); } else { key(x, y, w, h, { hov }); well(x + 5, y + 5, 46, 40); }   // the chosen rock sits pressed in
     ctx.drawImage(art.base, x + 28 - r / 2, y + 25 - r / 2, r, r);
     text(a.type === 'treasure' ? 'Treasure!' : `${a.type === 'crystalline' ? 'Crystal' : TYPES[a.type].name}, ${TUNING.sizes[a.size].label.toLowerCase()}`, x + 60, y + 21, { size: 14, weight: 700, color: gold ? '#f2b83e' : '#efe7d6' }); if (a.rich) star(x + w - 14, y + 15, 6, '#f2b83e');
-    const tr = a.trait && TRAITS[a.trait]; text(tr ? tr.name : a.type === 'treasure' ? `${TUNING.treasure.time}s to crack it` : a.rich ? 'rich vein' : `use the ${TUNING.tools[bestOwnedTool(a.type)].name.split(' ').pop().toLowerCase()}`, x + 60, y + 39, { size: 12, weight: tr ? 700 : 400, color: tr ? tr.col : 'rgba(239,231,214,0.72)' });
-    if (pick && i > 0) G.buttons.push({ x, y, w, h, on: () => pickRock(i) });
+    const tr = a.trait && TRAITS[a.trait]; text(tr ? `${tr.name}, +${fmt(a.yield)}` : a.type === 'treasure' ? `mixed ore, ${TUNING.treasure.time}s` : `+${fmt(a.yield)} ${RES[TYPES[a.type].res].name.toLowerCase()}`, x + 60, y + 39, { size: 12, weight: tr ? 700 : 400, color: tr ? tr.col : 'rgba(239,231,214,0.72)' });
+    if (hov) tip(a.type === 'treasure' ? 'Treasure asteroid' : `${TYPES[a.type].name}, ${TUNING.sizes[a.size].label.toLowerCase()}${a.rich ? ', rich vein' : ''}`, (tr ? [tr.tip] : []).concat([a.type === 'treasure' ? 'Any tool works. Hit the weak spots fast' : `Best tool you own: ${TUNING.tools[bestOwnedTool(a.type)].name}`], pick ? [sel ? 'Chosen for the next trip' : 'Click to mine this next. The others are left behind'] : []), a.rich || a.type === 'treasure' ? GOLD : BONE);
+    if (pick) G.buttons.push({ x, y, w, h, on: () => pickRock(i) });
   });
   if (!showShip) return;
   ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(-8, 166 + n * 56 + 3, 228, 1.5); ctx.fillStyle = 'rgba(255,250,235,0.13)'; ctx.fillRect(-8, 166 + n * 56 + 4.500, 228, 1);
@@ -1806,7 +1801,7 @@ const STATS = {
   dronebay: () => [[droneCount(), droneCount() + 1, droneCount() ? 'drones' : 'drone']],
   dronetune: l => [[`${(3 * DRONE_TUNE[l]).toFixed(1)}s`, `${(3 * DRONE_TUNE[l + 1]).toFixed(1)}s`, 'per harvest']],
   ferrous: scanStat('rocky and metallic'), cryo: scanStat('icy rocks'), prism: scanStat('crystalline rocks'),
-  scantier: l => [[TUNING.scanner.preview[l], TUNING.scanner.preview[l + 1], 'rocks ahead'], [`x${TUNING.scanner.bias[l]}`, `x${TUNING.scanner.bias[l + 1]}`, 'bias']],
+  scantier: l => [[TUNING.scanner.preview[l], TUNING.scanner.preview[l + 1], 'rocks to choose from']],
   autofit: l => [[l ? `${TUNING.autofitDelay[l - 1]}s` : 'manual', `${TUNING.autofitDelay[l]}s`, 'to swap tools']],
 };
 const SHORT = { power: 'Tool power', thruster: 'Thrusters', heatsink: 'Overdrive core', sensor: 'Weak-spot sensor', survey: 'Survey array', dronebay: 'Mining drones', dronetune: 'Drone upgrades', scantier: 'Scanner range', autofit: 'Auto-fitter' };
@@ -2286,6 +2281,111 @@ document.addEventListener('visibilitychange', () => {   // browsers may wipe hid
 
 
 // =====================================================================
+// Breaking rocks. Every rock is secretly divided into irregular pieces of its own painted surface.
+// Cracks grow along those seams, chunks come off one by one and leave a hole, and the last hit throws the rest.
+// =====================================================================
+const INSIDE = {   // what the rock is made of below the surface: wall colour, seam light, dust, how it moves
+  rocky: { wall: [74, 58, 46], hot: '#ff9a4a', dust: 'rgba(158,136,112,0.4)', rough: 0.2, fling: 0.8 },
+  icy: { wall: [92, 168, 214], hot: '#e6f8ff', dust: 'rgba(214,238,250,0.34)', rough: 0.03, fling: 1.25, glass: true },
+  metallic: { wall: [70, 44, 32], hot: '#ff8a34', dust: 'rgba(110,88,74,0.42)', rough: 0.14, fling: 0.85, melt: true },
+  crystalline: { wall: [96, 46, 112], hot: '#ff8fe4', dust: 'rgba(206,150,214,0.28)', rough: 0.05, fling: 1.15, glass: true },
+  treasure: { wall: [112, 78, 26], hot: '#ffe08a', dust: 'rgba(204,170,104,0.5)', rough: 0.12, fling: 1.1 },
+  titan: { wall: [38, 40, 52], hot: '#ffffff', dust: 'rgba(92,94,108,0.55)', rough: 0.18, fling: 1, melt: true },
+};
+const insideOf = a => (a.type === 'titan' ? { ...INSIDE.titan, hot: sector().glow } : INSIDE[a.type]);
+const rgbs = (c, k = 1) => `rgb(${c.map(v => Math.round(clamp(v * k, 0, 255))).join(',')})`;
+function outlineAt(a, ang) {
+  const P = a.pts, n = P.length; ang = ((ang % 6.28319) + 6.28319) % 6.28319; let j = 0; while (j < n && P[j].a <= ang) j++;
+  const p1 = P[j % n], p0 = P[(j + n - 1) % n]; let a0 = p0.a, a1 = p1.a; if (a0 > ang) a0 -= 6.28319; if (a1 <= a0) a1 += 6.28319; const k = clamp((ang - a0) / (a1 - a0), 0, 1); return p0.r + (p1.r - p0.r) * (a.type === 'icy' ? k : k * k * (3 - 2 * k));
+}
+function clipHalf(poly, mx, my, nx, ny) {   // keep the side of the line that the normal points away from
+  const out = []; for (let i = 0; i < poly.length; i++) { const p = poly[i], q = poly[(i + 1) % poly.length], dp = (p[0] - mx) * nx + (p[1] - my) * ny, dq = (q[0] - mx) * nx + (q[1] - my) * ny; if (dp <= 0) out.push(p); if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) { const t = dp / (dp - dq); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); } } return out;
+}
+function fracture(a) {
+  if (a.frac) return a.frac;
+  const M = insideOf(a), n = a.type === 'titan' ? 34 : { S: 13, M: 18, L: 25 }[a.size] || 18, seeds = [], h = (i, k) => Noise.hash(i, k, a.seed);
+  for (let i = 0; i < n; i++) { let best = null, bd = -1; for (let t = 0; t < 7; t++) { const g = h(i, t * 2 + 1) * 6.283, d = Math.sqrt(h(i, t * 2 + 2)) * 0.96, p = [Math.cos(g) * d * outlineAt(a, g), Math.sin(g) * d * outlineAt(a, g)], m = seeds.reduce((v, s) => Math.min(v, Math.hypot(s[0] - p[0], s[1] - p[1])), 9); if (m > bd) { bd = m; best = p; } } seeds.push(best); }
+  const rim = Array.from({ length: 48 }, (_, i) => { const g = i / 48 * 6.28319, r = outlineAt(a, g) * 1.015; return [Math.cos(g) * r, Math.sin(g) * r]; }), edges = [], seen = {};
+  const cells = seeds.map((s, i) => {
+    let poly = rim; seeds.forEach((q, j) => { if (j !== i && poly.length > 2) poly = clipHalf(poly, (s[0] + q[0]) / 2, (s[1] + q[1]) / 2, q[0] - s[0], q[1] - s[1]); });
+    const pts = []; poly.forEach((p, k) => {
+      const q = poly[(k + 1) % poly.length], mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2, di = Math.hypot(mx - s[0], my - s[1]); let j = -1, dj = 9; seeds.forEach((z, m) => { if (m !== i) { const d = Math.hypot(mx - z[0], my - z[1]); if (d < dj) { dj = d; j = m; } } }); pts.push(p);
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]); if (dj - di > 0.002 || len < 0.02) return;   // an outside edge
+      const id = Math.min(i, j) * 100 + Math.max(i, j), flip = i > j, A = flip ? q : p, B = flip ? p : q, mids = [0.3, 0.68].map((t, m) => { const o = (h(id, 50 + m) - 0.5) * 2 * M.rough * len; return [A[0] + (B[0] - A[0]) * t - (B[1] - A[1]) / len * o, A[1] + (B[1] - A[1]) * t + (B[0] - A[0]) / len * o]; });
+      pts.push(...(flip ? mids.slice().reverse() : mids)); if (!seen[id]) { seen[id] = true; edges.push({ pts: [A, ...mids, B], i: Math.min(i, j), j: Math.max(i, j) }); }
+    });
+    const cx = pts.reduce((v, p) => v + p[0], 0) / pts.length, cy = pts.reduce((v, p) => v + p[1], 0) / pts.length; return { pts, cx, cy, d: Math.hypot(cx, cy), ang: Math.atan2(cy, cx), gone: false };
+  });
+  // seams open from where the turrets work (the underside) and spread through the rock
+  const at = edges.map((e, k) => { const m = e.pts[1], q = Math.hypot(m[0] - 0.1, m[1] - 0.75); return q * 0.42 + h(k, 77) * 0.3; }), lo = Math.min(...at), hi = Math.max(...at); edges.forEach((e, k) => { e.at = (at[k] - lo) / (hi - lo || 1) * 0.8; if (Math.hypot(...e.pts[0]) < Math.hypot(...e.pts[3])) e.pts.reverse(); });
+  return (a.frac = { cells, edges, art: null, live: null, glow: null });
+}
+const tracePoly = (c, pts, R = 1, ox = 0, oy = 0) => { c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x * R + ox, y * R + oy) : c.moveTo(x * R + ox, y * R + oy))); c.closePath(); };
+function liveRock(a) {   // the rock as it looks now, holes included
+  const art = rockArt(a), F = a.frac; if (!F || !F.cells.some(q => q.gone)) return art;
+  if (F.art !== art || canvasLost(F.live.ctx)) { F.art = art; const copy = src => { const cv = document.createElement('canvas'); cv.width = cv.height = art.side; const c = cv.getContext('2d'); if (src) c.drawImage(src, 0, 0); return { cv, ctx: c }; }; F.live = copy(art.base); F.glow = copy(art.glow); F.cells.forEach(q => { if (q.gone) carve(a, q); }); }
+  return { ...art, base: F.live.cv, glow: F.glow.cv };
+}
+function carve(a, q) {   // cut one piece out and paint the broken inside of the rock behind it
+  const F = a.frac, art = F.art, M = insideOf(a), H = art.side / 2, R = a.r / art.k, c = F.live.ctx, g = F.glow.ctx, rim = Array.from({ length: 40 }, (_, i) => { const t = i / 40 * 6.28319, r = outlineAt(a, t) * (0.8 + 0.07 * Noise.hash(i, 5, a.seed)); return [Math.cos(t) * r, Math.sin(t) * r]; });
+  const cut = q.pts.map(p => (Math.hypot(p[0], p[1]) > outlineAt(a, Math.atan2(p[1], p[0])) * 0.98 ? [p[0] * 1.2, p[1] * 1.2] : p));   // reach past the ragged surface so no slivers are left
+  c.save(); tracePoly(c, cut, R, H, H); c.clip(); c.clearRect(0, 0, art.side, art.side); tracePoly(c, rim, R, H, H); c.clip();
+  c.fillStyle = rgbs(M.wall, 0.5); c.fillRect(0, 0, art.side, art.side); c.globalAlpha = M.glass ? 0.5 : 0.34; c.translate(H, H); c.rotate(0.9); c.scale(0.86, 0.86); c.drawImage(art.base, -H, -H); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1;
+  const x = H + q.cx * R, y = H + q.cy * R, sh = c.createLinearGradient(x - R * 0.28, y - R * 0.32, x + R * 0.28, y + R * 0.32); sh.addColorStop(0, 'rgba(0,0,0,0.78)'); sh.addColorStop(1, 'rgba(0,0,0,0.08)'); c.fillStyle = sh; c.fillRect(0, 0, art.side, art.side); c.restore();
+  // broken lip: dark in the shade, bright where it catches the light
+  c.save(); c.globalCompositeOperation = 'source-atop'; c.lineJoin = 'round'; tracePoly(c, q.pts, R, H - 1.2, H - 1.2); c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 3; c.stroke(); tracePoly(c, q.pts, R, H + 1.4, H + 1.4); c.strokeStyle = M.glass ? 'rgba(255,255,255,0.8)' : rgbs(M.wall, 2.4); c.globalAlpha = 0.6; c.lineWidth = 1.4; c.stroke(); c.restore();
+  g.save(); tracePoly(g, cut, R, H, H); g.globalCompositeOperation = 'destination-out'; g.fill(); if (M.melt || a.type === 'crystalline') { tracePoly(g, rim, R, H, H); g.globalCompositeOperation = 'source-over'; g.clip(); tracePoly(g, q.pts, R, H, H); g.clip(); const l = g.createRadialGradient(H, H, 0, H, H, R * 0.85); l.addColorStop(0, M.hot); l.addColorStop(1, 'rgba(0,0,0,0)'); g.globalAlpha = 0.6; g.fillStyle = l; g.fillRect(0, 0, art.side, art.side); } g.restore();
+}
+function drawSeams(a, s) {   // cracks: a dark gap, a lit far edge, and light from inside once it is about to go
+  const F = fracture(a), t = 1 - a.hp / a.maxHp, M = insideOf(a); if (t <= 0.02) return; const deep = clamp((t - 0.45) / 0.5, 0, 1) * (a.type === 'rocky' ? 0.55 : 1); ctx.lineCap = ctx.lineJoin = 'round';
+  const wide = [[], [], []]; for (const e of F.edges) { const g = (t * 1.12 - e.at) * 5; if (g <= 0 || (F.cells[e.i].gone && F.cells[e.j].gone)) continue; wide[g > 3.200 ? 2 : g > 1.6 ? 1 : 0].push([e.pts, Math.min(1, g)]); }
+  const run = (list, ox, oy) => { ctx.beginPath(); for (const [p, g] of list) { ctx.moveTo(p[0][0] * s + ox, p[0][1] * s + oy); const q = g * 3; for (let i = 1; i <= 3; i++) { const k = clamp(q - i + 1, 0, 1); if (k <= 0) break; ctx.lineTo((p[i - 1][0] + (p[i][0] - p[i - 1][0]) * k) * s + ox, (p[i - 1][1] + (p[i][1] - p[i - 1][1]) * k) * s + oy); } } };
+  const z = s / 90; wide.forEach((list, w) => {
+    if (!list.length) return; const lw = [1.500, 2.700, 4.200][w] * z; run(list, lw * 0.55, lw * 0.6); ctx.strokeStyle = M.glass ? 'rgba(255,255,255,0.75)' : rgbs(M.wall, 2.7); ctx.globalAlpha = 0.55; ctx.lineWidth = lw * 0.7; ctx.stroke(); ctx.globalAlpha = 1;
+    run(list, 0, 0); ctx.strokeStyle = M.glass ? 'rgba(16,48,78,0.85)' : 'rgba(8,6,6,0.94)'; ctx.lineWidth = lw; ctx.stroke();
+    if (deep > 0) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = M.hot; ctx.globalAlpha = deep * (0.16 + 0.05 * w); ctx.lineWidth = lw * 3.4; ctx.stroke(); ctx.globalAlpha = deep * (0.75 + 0.25 * Math.sin(G.time * 9)); ctx.lineWidth = lw * 0.5; ctx.stroke(); ctx.restore(); }
+  });
+}
+// A piece as a small picture: its painted face plus a thick broken side
+function pieceSprite(a, q, art) {
+  const M = insideOf(a), R = a.r / art.k, T = R * (M.glass ? 0.1 : 0.15) * (0.7 + Math.random() * 0.6), xs = q.pts.map(p => p[0] * R), ys = q.pts.map(p => p[1] * R), x0 = Math.min(...xs) - 3, y0 = Math.min(...ys) - 3, w = Math.ceil(Math.max(...xs) - x0 + T + 6), h = Math.ceil(Math.max(...ys) - y0 + T + 6), cv = document.createElement('canvas'); cv.width = Math.max(2, w); cv.height = Math.max(2, h); const c = cv.getContext('2d'); c.lineJoin = 'round';
+  const n = Math.max(3, Math.ceil(T / 1.6)); for (let i = n; i > 0; i--) { const o = T * i / n; tracePoly(c, q.pts, R, -x0 + o * 0.75, -y0 + o); c.fillStyle = rgbs(M.wall, 0.42 + 0.75 * (1 - i / n)); c.fill(); }
+  c.save(); tracePoly(c, q.pts, R, -x0, -y0); c.clip(); c.drawImage(art.base, -x0 - art.side / 2, -y0 - art.side / 2); if (art.glow) { c.globalCompositeOperation = 'lighter'; c.globalAlpha = 0.6; c.drawImage(art.glow, -x0 - art.side / 2, -y0 - art.side / 2); } c.restore();
+  tracePoly(c, q.pts, R, -x0 + 0.8, -y0 + 0.8); c.strokeStyle = M.glass ? 'rgba(255,255,255,0.85)' : 'rgba(255,240,215,0.4)'; c.lineWidth = 1.2; c.stroke();
+  return { cv, ox: -x0 + q.cx * R, oy: -y0 + q.cy * R, k: art.k, pts: q.pts.map(p => [(p[0] - q.cx) * R, (p[1] - q.cy) * R]) };
+}
+function throwPiece(a, q, art, power, X = AST.x, Y = AST.y) {
+  const M = insideOf(a), s = astScale(a), c = Math.cos(a.rot), z = Math.sin(a.rot), wx = (q.cx * c - q.cy * z) * s, wy = (q.cx * z + q.cy * c) * s, d = Math.atan2(wy, wx) + rand(-0.28, 0.28), sp = (rand(240, 480) * (0.45 + q.d * 0.75)) * M.fling * power, near = Math.random();
+  spawnParticle({ kind: 'piece', sprite: pieceSprite(a, q, art), scale: s / a.r, x: X + wx, y: Y + wy, vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, rot: a.rot, spin: rand(-2.2, 2.2), drag: 1.9, life: rand(1.5, 2.500), tumble: 0, tv: rand(-3.200, 3.200), axis: rand(0, 3.14), zoom: near < 0.3 ? rand(0.25, 0.7) : rand(-0.35, 0.05), hot: M.melt ? M.hot : null, trail: M.dust });
+}
+function puffs(a, x, y, n, size, sp, life = 1) { const M = insideOf(a); for (let i = 0; i < n; i++) { const g = rand(0, 6.283), v = rand(0.2, 1) * sp; spawnParticle({ x: x + Math.cos(g) * size * 0.4, y: y + Math.sin(g) * size * 0.4, vx: Math.cos(g) * v, vy: Math.sin(g) * v, life: rand(0.7, 1.5) * life, size: size * rand(0.6, 1.3), color: M.dust, kind: 'steam', drag: 2.4, spin: rand(-0.6, 0.6) }); } }
+function popCell(a, prefer) {   // one chunk comes off, nearest to the given direction
+  const F = fracture(a), max = a.type === 'titan' ? 16 : Math.floor(F.cells.length * 0.36); if (F.cells.filter(q => q.gone).length >= max) return null;
+  const turn = q => Math.abs(Math.atan2(Math.sin(q.ang - prefer), Math.cos(q.ang - prefer))), q = F.cells.filter(q => !q.gone && q.d > 0.5).sort((m, n) => turn(m) - turn(n))[0]; if (!q) return null;
+  const art = rockArt(a); if (F.art !== art) liveRock({ ...a }); throwPiece(a, q, art, 0.75); q.gone = true; if (F.live && F.art === art) carve(a, q); else liveRock(a); return q;
+}
+function shatterFragments(a) {
+  const F = fracture(a), art = rockArt(a), s = astScale(a); for (const q of F.cells) if (!q.gone && q.pts.length > 2) throwPiece(a, q, art, 1);
+  puffs(a, AST.x, AST.y, a.type === 'titan' ? 20 : 8, s * 0.5, s * 2.8, 0.95); G.burst = { t: 0, r: s, col: insideOf(a).hot };
+}
+// Soft, lumpy dust instead of flat circles
+const puffArt = {};
+function dustSprite(col) {
+  const hit = puffArt[col]; if (hit && !canvasLost(hit.c)) return hit.cv; const m = col.match(/[\d.]+/g).map(Number), N = 72, cv = document.createElement('canvas'); cv.width = cv.height = N; const c = cv.getContext('2d'), im = c.createImageData(N, N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const u = (x - N / 2) / (N / 2), v = (y - N / 2) / (N / 2), f = Noise.fbm(u * 2 + 9, v * 2 + 9, 5, 4), k = clamp((1 - Math.hypot(u, v)) * 1.5 + (f - 0.62) * 1.5, 0, 1), l = 0.75 + (f - 0.5) * 1.1 - (u + v) * 0.16, i = (y * N + x) * 4; for (let q = 0; q < 3; q++) im.data[i + q] = m[q] * l; im.data[i + 3] = 255 * k * k * (3 - 2 * k) * (m[3] ?? 1); }
+  c.putImageData(im, 0, 0); puffArt[col] = { cv, c }; return cv;
+}
+function drawPiece(p, k) {
+  const S = p.sprite, q = p.scale * S.k * Math.max(0.15, 1 + p.zoom * (1 - k)), flat = 0.5 + 0.5 * Math.abs(Math.cos(p.tumble)); ctx.save(); ctx.globalAlpha = Math.min(1, k * 2.600); ctx.translate(p.x, p.y); ctx.rotate(p.axis); ctx.scale(1, flat); ctx.rotate(p.rot - p.axis); ctx.scale(q, q); ctx.drawImage(S.cv, -S.ox, -S.oy);
+  if (p.hot && k > 0.35) { const h = (k - 0.35) / 0.65; tracePoly(ctx, S.pts); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = p.hot; ctx.lineJoin = 'round'; ctx.globalAlpha = h * 0.3; ctx.lineWidth = 8; ctx.stroke(); ctx.globalAlpha = h * 0.95; ctx.lineWidth = 2.2; ctx.stroke(); }
+  ctx.restore();
+}
+function drawBurst() {   // the light that escapes when a rock lets go
+  const b = G.burst; if (!b) return; const k = b.t / 0.5; if (k >= 1) { G.burst = null; return; } const e = easeOut(k), [r, g, l] = hexRgb(b.col); ctx.save(); ctx.globalCompositeOperation = 'lighter'; const R = b.r * (0.8 + e * 1.5), f = ctx.createRadialGradient(AST.x, AST.y, 0, AST.x, AST.y, R), q = (1 - k) ** 2 * (S.settings.flash ? 0.85 : 0.3); f.addColorStop(0, `rgba(255,250,240,${q})`); f.addColorStop(0.35, `rgba(${r},${g},${l},${q * 0.6})`); f.addColorStop(1, `rgba(${r},${g},${l},0)`); ctx.fillStyle = f; ctx.beginPath(); ctx.arc(AST.x, AST.y, R, 0, 6.283); ctx.fill();
+  ctx.globalAlpha = (1 - k) * 0.5; ctx.strokeStyle = b.col; ctx.lineWidth = 1 + 5 * (1 - k); ctx.beginPath(); ctx.arc(AST.x, AST.y, b.r * (0.9 + e * 1.7), 0, 6.283); ctx.stroke(); ctx.restore();
+}
+
+// =====================================================================
 // Sectors: each one has its own sky and one rule that changes how you play
 // =====================================================================
 const SECTORS = [
@@ -2392,7 +2492,7 @@ function damageTitan(amount) {
   if (a.hp > floor) return;
   if (a.shell < a.shells - 1) {   // a shell gives way: bigger hazards, fresh armour
     a.shell++; a.plates.forEach(p => { p.hp = 1; }); a.flash = 1; G.weak = [];
-    for (let i = 0; i < 4; i++) a.cracks.push(makeCrack());
+    for (let i = 0; i < 5; i++) popCell(a, rand(0, 6.283)); puffs(a, AST.x, AST.y, 10, 90, 260);
     materialBurst('metallic', AST.x, AST.y, null, 3); addShake(16); G.hitstop = 0.18; sfx.shell();
     if (titanKind().raids && !G.raid) startRaid();
     banner(a.shell < a.shells - 1 ? 'Shell broken' : 'Last shell!', 'Fresh armour is sliding into place', sector().glow, 2.2);
@@ -2595,7 +2695,6 @@ const TRAITS = {
   geode:    { name: 'Geode', col: '#ff9ae6', tip: 'Cut halfway in for a burst of gems' },
   drifter:  { name: 'Drifter', col: '#9dff7a', tip: 'Its weak spots move, but pay double' },
 };
-const rollTrait = (i, type) => (i >= 10 && type !== 'treasure' && Math.random() < 0.24 ? Object.keys(TRAITS)[Math.floor(Math.random() * 3)] : null);
 function traitHit(a, x, y) {   // called for every weak spot popped
   if (a.trait === 'volatile' && !a.blown) {
     a.pops = (a.pops || 0) + 1;
@@ -2611,11 +2710,7 @@ function updateTrait(a, dt) {
   if (a.trait === 'geode' && !a.opened && a.hp < a.maxHp * 0.5) { a.opened = true; a.rush = 5; G.rushT = 0; popup(AST.x, AST.y - 60, 'GEODE OPEN!', TRAITS.geode.col, 32, 1.6); materialBurst('crystalline', AST.x, AST.y, null, 2.5); addShake(8); sfx.relic(); S.meta.stats.geodes = (S.meta.stats.geodes || 0) + 1; }
   if (a.rush > 0) { a.rush -= dt; if ((G.rushT -= dt) <= 0) { G.rushT = 0.42; spawnWeak(a); } }
 }
-function pickRock(i) {   // take a later rock first; one that has been passed over twice drifts away
-  if (i <= 0 || i >= G.queue.length) return;
-  const a = G.queue.splice(i, 1)[0]; for (const q of G.queue) q.skip = (q.skip || 0) + 1;
-  G.queue = [a, ...G.queue.filter(q => q.skip < 2 || q.type === 'treasure')]; fillQueue(); sfx.arrive();
-}
+function pickRock(i) { if (i === G.sel || !G.queue[i]) return; G.sel = i; sfx.arrive(); }   // only moves the selection
 function buyNext() { if (G.jumpConfirm) return; const g = goalItem(); if (!g) return; if (canAfford(g.cost)) return buy(g); if (S.run.pin) return sfx.deny(); const o = openItems().find(it => canAfford(it.cost)); if (o) buy(o); else sfx.deny(); }
 
 const stat = k => S.meta.stats[k] || 0;
@@ -2647,7 +2742,7 @@ function checkMedals() {
 function drawToasts() {
   const q = G.toasts[0]; if (!q) return; if (!G.paused) q.t += 1 / 60; if (q.t > 3.6) { G.toasts.shift(); return; }
   const k = L.s, e = easeOut(clamp(q.t / 0.3, 0, 1)) * easeOut(clamp((3.6 - q.t) / 0.3, 0, 1)); font(16, 800); const w = Math.max(ctx.measureText(q.title).width, 250) + 70;
-  withT(TUNING.PLAY_W - (w + 2 + 12 * e) * k, L.compact ? L.PH - L.foot - 132 * k : L.goalB + 124 * k, k, () => { ctx.globalAlpha = e; plate(0, 0, w, 54, { tone: 'dark' }); ctx.fillStyle = q.col; ctx.fillRect(0, 4, 4, 46); if (q.star) star(28, 28, 14, GOLD); else medalIcon(28, 27, 15, true); text(q.title, 54, 24, { size: 16, weight: 800, color: q.col }); text(q.sub, 54, 42, { size: 12 }); ctx.globalAlpha = 1; });
+  withT(TUNING.PLAY_W - (w + 2 + 12 * e) * k, L.compact ? L.PH - L.foot - (S.run.relics.length ? 164 : 122) * k : L.goalB + 124 * k, k, () => { ctx.globalAlpha = e; plate(0, 0, w, 54, { tone: 'dark' }); ctx.fillStyle = q.col; ctx.fillRect(0, 4, 4, 46); if (q.star) star(28, 28, 14, GOLD); else medalIcon(28, 27, 15, true); text(q.title, 54, 24, { size: 16, weight: 800, color: q.col }); text(q.sub, 54, 42, { size: 12 }); ctx.globalAlpha = 1; });
 }
 function medalIcon(x, y, r, on) { ctx.beginPath(); for (let i = 0; i < 12; i++) { const a = i / 12 * 6.283, q = i % 2 ? r * 0.82 : r; ctx.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); } ctx.closePath(); const g = ctx.createLinearGradient(x - r, y - r, x + r, y + r); g.addColorStop(0, on ? '#fff0b0' : '#4a5064'); g.addColorStop(1, on ? '#c88a20' : '#2a2e3c'); ctx.fillStyle = g; ctx.fill(); ctx.fillStyle = on ? '#6a4408' : '#5a6074'; ctx.beginPath(); ctx.moveTo(x, y - r * 0.5); ctx.lineTo(x + r * 0.45, y); ctx.lineTo(x, y + r * 0.5); ctx.lineTo(x - r * 0.45, y); ctx.closePath(); ctx.fill(); }
 function drawHangar() {
@@ -2670,8 +2765,9 @@ const fmt = n => { n = Math.max(0, Math.floor(n)); return n >= 1e6 ? (n / 1e6).t
 function outlined(str, x, y, o) { font(o.size || 14, o.weight || 700); ctx.textAlign = o.align || 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round'; ctx.lineWidth = o.lw || 4; ctx.strokeStyle = 'rgba(4,5,12,0.75)'; ctx.strokeText(str, x, y); ctx.fillStyle = o.color; ctx.fillText(str, x, y); }
 
 function drawAsteroid(a, x, y) {
-  const s = astScale(a) * (1 + a.wobble * 0.04), art = rockArt(a), k = s / a.r * art.k, T = TYPES[a.type];
+  const s = astScale(a) * (1 + a.wobble * 0.04), art = liveRock(a), k = s / a.r * art.k, T = TYPES[a.type];
   a.rot = Math.sin(G.time * 0.45 + a.seed) * 0.09;
+  if (a.maxHp > 1 && a.hp < a.maxHp * 0.16 && S.settings.shake) { x += rand(-1.6, 1.6); y += rand(-1.6, 1.6); }   // straining to hold together
   ctx.save(); ctx.translate(x, y);
   const halo = a.type === 'titan' ? sector().glow : a.rich || a.type === 'treasure' ? '#f2b83e' : a.type === 'crystalline' ? '#ff7ad9' : null;
   if (halo) { const [r, g, b] = hexRgb(halo), hg = ctx.createRadialGradient(0, 0, s * 0.6, 0, 0, s * 1.65), p = 0.2 + 0.07 * Math.sin(G.time * 3); hg.addColorStop(0, `rgba(${r},${g},${b},${p})`); hg.addColorStop(1, `rgba(${r},${g},${b},0)`); ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(0, 0, s * 1.65, 0, 6.283); ctx.fill(); }
@@ -2679,12 +2775,7 @@ function drawAsteroid(a, x, y) {
   ctx.drawImage(art.base, -art.side / 2, -art.side / 2);
   if (art.glow) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.45 + 0.35 * Math.sin(G.time * (a.type === 'titan' ? 1.6 + a.shell : 2.2)); ctx.drawImage(art.glow, -art.side / 2, -art.side / 2); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; }
   ctx.restore();
-  const hot = a.type === 'titan' ? sector().glow : a.type === 'icy' ? '#eafaff' : a.type === 'crystalline' ? '#ffc0f0' : a.type === 'rocky' ? '#ffb070' : '#ffd08a';
-  ctx.lineJoin = 'round';
-  for (const cr of a.cracks) {   // cracks glow from the inside as the rock gives way
-    ctx.beginPath(); cr.forEach((p, i) => (i ? ctx.lineTo(p.x * s, p.y * s) : ctx.moveTo(p.x * s, p.y * s)));
-    ctx.strokeStyle = 'rgba(8,6,6,0.85)'; ctx.lineWidth = 5; ctx.stroke(); ctx.strokeStyle = hot; ctx.globalAlpha = 0.55 + 0.45 * (1 - a.hp / a.maxHp); ctx.lineWidth = 1.7; ctx.stroke(); ctx.globalAlpha = 1;
-  }
+  if (a.maxHp > 1) drawSeams(a, s);
   if (a.flash > 0) { ctx.save(); ctx.scale(k, k); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a.flash * (S.settings.flash ? 0.7 : 0.25); ctx.drawImage(art.base, -art.side / 2, -art.side / 2); ctx.restore(); }
   if (a.rich || a.type === 'treasure') for (let i = 0; i < (a.type === 'treasure' ? 9 : 5); i++) { const g = i * 2.4 + a.seed, d = s * (0.3 + 0.13 * (i % 5)), tw = Math.max(0, Math.sin(G.time * 3 + i * 2)) * 8; ctx.fillStyle = '#fff3b0'; ctx.fillRect(Math.cos(g) * d - tw, Math.sin(g) * d - 0.8, tw * 2, 1.6); ctx.fillRect(Math.cos(g) * d - 0.8, Math.sin(g) * d - tw, 1.6, tw * 2); }
   ctx.restore();
@@ -2853,12 +2944,12 @@ const TUT = [
   { id: 'tools', rect: () => tfRect('dock', { x: -6, y: -6, w: 238, h: 64 }), title: 'Swap tools',
     when: () => S.tools.length > 1 && G.phase === 'mining' && G.ast && toolMult(bestOwnedTool(G.ast.type), G.ast.type) > toolMult(S.tool, G.ast.type),
     body: 'Click a tool here or press 1-4. The number shows how fast it cuts this rock, and the best one gets an ochre outline.' },
-  { id: 'speed', rect: () => (L.narrow ? tfRect('left', { x: 12, y: 160 + Math.min(3, previewCount()) * 58 + 8, w: 204, h: 74 }) : { x: TUNING.W - 226 * L.ts, y: 3, w: 222 * L.ts, h: L.top - 6 }), title: 'Mining speed', when: () => Object.keys(S.up).some(k => S.up[k] > 0) && S.hints.tutSeen.upgrades,
+  { id: 'speed', rect: () => (L.narrow ? tfRect('left', { x: 12, y: 166 + G.queue.length * 56 + 2, w: 208, h: 56 }) : { x: TUNING.W - 226 * L.ts, y: 3, w: 222 * L.ts, h: L.top - 6 }), title: 'Mining speed', when: () => Object.keys(S.up).some(k => S.up[k] > 0) && S.hints.tutSeen.upgrades,
     body: 'Goes up every time you upgrade. The line under it tells you how well your current tool suits this rock.' },
   { id: 'overdrive', rect: () => tfRect('heat', { x: -6, y: -6, w: 196, h: 68 }), title: 'Overdrive', when: () => G.heat >= TUNING.heat.max && G.phase === 'mining',
     body: 'Mining charges Overdrive. When this button is full, click it or press Space to blast a big chunk off the rock for extra ore.' },
-  { id: 'plan', rect: () => tfRect('left', { x: 8, y: 134, w: 212, h: Math.min(previewCount(), 3) * 58 + 32 }), title: 'Plan ahead', when: () => S.mined >= 6,
-    body: 'These rocks are coming up. Click one to mine it next, and let the others drift by. Some have special traits.' },
+  { id: 'plan', rect: () => tfRect('left', { x: 0, y: 132, w: 220, h: G.queue.length * 56 + 34 }), title: 'Choose your next rock', when: () => G.queue.length > 1,
+    body: 'Pick what to mine next. The others are left behind, and every trip brings a new set. Some rocks have special traits.' },
   { id: 'final', rect: null, title: 'The long game', when: () => hullTier() >= 1,
     body: 'Each new ship mines much faster. Get the Colossus, crack the Titan, then jump to a new sector with new rules and permanent perks.', last: true },
 ];
