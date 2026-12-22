@@ -13,6 +13,7 @@ It fits any window: desktop, a narrow side panel, or a phone either way up.
 - Pick the next rock from the set on the left. The others are left behind
 - Space: Overdrive. B: buy the best upgrade. P: pause. M: mute
 - Pause > Hangar: paint jobs and medals
+- Pause > Graphics: full, light or classic. It also lowers itself if the game runs slowly
 
 One self-contained HTML file: no build step, no dependencies. Progress saves in your browser.
 The version from before the big December 2026 update is on the branch `saved-2026-12-22-copy`.
