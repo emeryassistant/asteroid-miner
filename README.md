@@ -1,12 +1,13 @@
 # Asteroid Miner
 
-A browser mining tycoon: your ship auto-mines asteroids one at a time while you click weak spots, swap tools, vent heat, and upgrade from a beat-up Prospector all the way to the six-gun Colossus.
+A browser space-mining game. Your ship cuts asteroids by itself while you click weak spots to build combos, fire Overdrive blasts, shoot down raiders and pick relics. Grow from a beat-up Prospector to the six-gun Colossus, crack the Titan, then jump to a new sector with new rules.
 
-**Play:** open `index.html` in any modern browser, or use the GitHub Pages link for this repo.
+**Play:** https://emeryassistant.github.io/asteroid-miner/ (or open `index.html` in any modern browser)
 
 ## Controls
-- Click weak spots on the asteroid for bonus damage
-- Click your ship's turrets (or press 1-4) to swap tools; click the dish to swap scanners
-- Space: vent heat · P: pause
+- Click weak spots, raiders, Titan armour and falling debris
+- 1-4 or click your turrets: swap tools. Click the dish: swap scanners
+- Space: Overdrive. P: pause. M: mute
 
-Single self-contained HTML file: no build step, no dependencies. Progress saves in your browser.
+One self-contained HTML file: no build step, no dependencies. Progress saves in your browser.
+The version from before the big December 2026 update is on the branch `saved-2026-12-22-copy`.
