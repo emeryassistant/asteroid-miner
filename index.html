@@ -43,7 +43,7 @@ const TUNING = {
   heat: { gainPerSec: 8, max: 100, coreRate: 0.25, blastFrac: 0.25, blastPerCore: 0.06, blastOre: 0.2 },   // Overdrive: mining charges it, Space fires a blast
   weak: { intervalMin: 2.5, intervalMax: 4, life: 2.2, bonusDmg: 0.10, bonusDmgPerSensor: 0.04, bonusYield: 0.15, clickRadius: 32, sensorIntervalMult: 0.2, firstDelay: 1.5 },
   tapDmgFrac: 0.005,
-  scanner: { bias: [1.5, 2, 3], preview: [1, 2, 3] },
+  scanner: { bias: [1.5, 2, 3], preview: [2, 3, 4] },
   treasure: { fromSpawn: 12, minGap: 7, chance: 0.14, maxGap: 18, time: 20, yieldMult: 3, weakEvery: [0.8, 1.3] },
   juice: { shakeChunk: 2, shakeWeak: 4, shakeShatter: 7, hitStop: 0.06, maxParticles: 500, flyerDur: 0.65 },
 };
@@ -143,7 +143,7 @@ function newSave() {
     mined: 0, seenMetallic: false, seenCrystal: false,
     hints: {},
     settings: { sound: true, music: 0.6, fx: 0.8, shake: !CALM, flash: !CALM },
-    meta: { jumps: 0, sector: 1, charters: 0, totalCharters: 0, perks: {}, bestTime: null },
+    meta: { jumps: 0, sector: 1, charters: 0, totalCharters: 0, perks: {}, bestTime: null, stats: {}, medals: [], cracked: {} },
     run: newRun(),
   };
 }
@@ -160,6 +160,8 @@ function load() {
     s.hints = d.hints || {};
     s.meta = Object.assign(newSave().meta, d.meta); s.meta.perks = (d.meta && d.meta.perks) || {};
     s.run = Object.assign(newRun(), d.run);
+    s.meta.charters = Math.max(0, s.meta.charters || 0);
+    if (!d.meta || !d.meta.stats) s.meta.stats = { rocks: d.mined || 0, combo: s.run.bestCombo || 0, weak: s.run.weak || 0, treasure: s.run.treasures || 0 };
     if (d.run && d.run.titanDone === undefined && (s.up.hull || 0) >= 3) s.run.titanDone = true;   // already earned the jump before Titans existed
     if (s.hints.tutDone && !s.hints.v2) { s.hints.tutDone = false; s.hints.tutSeen = Object.fromEntries(['mines', 'weak', 'ore', 'upgrades', 'tools', 'speed', 'overdrive', 'plan', 'final'].map(k => [k, true])); }   // veterans only see tips for the new things
     s.hints.v2 = true;
@@ -343,7 +345,7 @@ let G;
 function initRuntime() {
   if (!S.meta.place) S.meta.place = SECTORS[(S.meta.sector - 1) % SECTORS.length].id;
   G = {
-    raid: null, shots: [], debris: [], banner: null, relicPick: null, relicWait: 0, whiteout: 0, warp: null, twinT: 0,
+    raid: null, toasts: G ? G.toasts || [] : [], hangar: false, shots: [], debris: [], banner: null, relicPick: null, relicWait: 0, whiteout: 0, warp: null, twinT: 0,
     scene: G ? G.scene : 'title', paused: false, time: G ? G.time : 0,
     phase: 'mining', ast: null, zoom: 1, sinceTreasure: 0, escapeFx: null, next: null, queue: [], travelT: 0, spawned: S.mined,
     heat: 0, stall: 0, ventCd: 0, weak: [], weakTimer: TUNING.weak.firstDelay,
@@ -361,7 +363,7 @@ function initRuntime() {
 }
 const titanDue = () => hullTier() >= 3 && !S.run.titanDone && S.run.titanIn != null && S.run.titanIn <= 0;
 function makeStars() {
-  return Array.from({ length: 170 }, () => ({ x: Math.random() * TUNING.W, y: rand(52, TUNING.H), z: rand(0.15, 1) }));
+  return Array.from({ length: 170 }, () => ({ x: Math.random() * TUNING.W, y: Math.random() * TUNING.H, z: rand(0.15, 1) }));
 }
 
 // =====================================================================
@@ -405,7 +407,7 @@ function genAsteroid() {
     };
   }
   return {
-    type, size, rich, maxHp: sz.hp * H.hpMult * tough, hp: sz.hp * H.hpMult * tough, r: sz.r * rM,
+    type, size, rich, trait: rollTrait(i, type), maxHp: sz.hp * H.hpMult * tough, hp: sz.hp * H.hpMult * tough, r: sz.r * rM,
     yield: Math.round(sz.yield * H.yieldMult * (rich ? TUNING.richMult : 1) * oreMult(type)), given: 0, chunk: 0,
     pts, craters, veins, cracks: [], seed: (Math.random() * 1e6) | 0, rot: 0, flash: 0, wobble: 0,
   };
@@ -422,7 +424,7 @@ function onArrive(a, silent) {
   resetMiningFx();
   G.autoT = 0;
   if (relic('cracked') && a.type !== 'titan' && a.hp === a.maxHp) { a.hp *= 0.85; a.cracks.push(makeCrack(), makeCrack()); }
-  if (a.type === 'titan') { banner('THE TITAN', 'Break its armour, then hit the core. Shoot the debris!', sector().glow, 4); sfx.shell(); addShake(10); }
+  if (a.type === 'titan') { banner(titanKind().name.toUpperCase(), titanKind().tip, sector().glow, 4); sfx.shell(); addShake(10); }
   else if (!silent && a.type !== 'treasure') maybeRaid();
   if (a.type === 'metallic' && !S.seenMetallic) { S.seenMetallic = true; save(); }
   if (a.type === 'crystalline' && !S.seenCrystal) { S.seenCrystal = true; save(); }
@@ -530,7 +532,7 @@ function shatter(a) {
     const ks = ['iron', 'ice', 'copper', 'crystal'].filter(k => k !== res && (k !== 'copper' || S.seenMetallic) && (k !== 'crystal' || S.seenCrystal));
     if (ks.length) addRes(ks[Math.floor(Math.random() * ks.length)], Math.ceil(a.yield * extra), AST.x, AST.y);
   }
-  S.mined++;
+  S.mined++; S.meta.stats.rocks = (S.meta.stats.rocks || 0) + 1; if (a.type === 'treasure') S.meta.stats.treasure = (S.meta.stats.treasure || 0) + 1;
   save();
   startTravel();
 }
@@ -625,7 +627,7 @@ function vent() {
   const a = G.ast;
   if (G.heat < TUNING.heat.max || !a || G.phase !== 'mining') { sfx.deny(); return; }
   G.heat = 0; G.stall = 0;
-  S.hints.vented = true;
+  S.hints.vented = true; S.meta.stats.blasts = (S.meta.stats.blasts || 0) + 1;
   const res = resOf(a), bonus = Math.max(1, Math.round(a.yield * TUNING.heat.blastOre));
   addRes(res, bonus, AST.x, AST.y);
   popup(AST.x, AST.y - astScale(a) - 30, `OVERDRIVE!  +${bonus}`, '#7fe0ff', 26, 1.4);
@@ -652,7 +654,7 @@ function hitWeak(w, drone = false) {
   if (relic('static')) G.heat = Math.min(TUNING.heat.max, G.heat + 8);
   const chain = (sector().chain || 0) + 0.35 * relic('chain');
   if (chain && Math.random() < chain) spawnWeak(a);
-  const bonus = Math.ceil(a.yield * TUNING.weak.bonusYield * (1 + 0.3 * perk('precision')));
+  const bonus = Math.ceil(a.yield * TUNING.weak.bonusYield * (a.trait === 'drifter' ? 2 : 1) * (1 + 0.3 * perk('precision')));
   S.run.weak++; S.run.bestCombo = Math.max(S.run.bestCombo, G.combo);
   if (!drone && G.combo === 8) popup(AST.x, AST.y - astScale(a) - 40, 'FRENZY!', '#ff8a5a', 34, 1.5);
   const wx = AST.x + w.ox, wy = AST.y + w.oy;
@@ -662,6 +664,8 @@ function hitWeak(w, drone = false) {
     spawnParticle({ x: wx, y: wy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: rand(0.25, 0.55), size: rand(2, 4), color: i % 3 ? '#fff4c2' : '#ffd75e', kind: 'spark', drag: 3 });
   }
   materialBurst(a.type, wx, wy, null, 0.6);
+  S.meta.stats.weak = (S.meta.stats.weak || 0) + 1; if (!drone) S.meta.stats.combo = Math.max(S.meta.stats.combo || 0, G.combo);
+  if (a.trait && traitHit(a, wx, wy)) return;
   popup(wx, wy - 18, G.combo > 1 ? `BONUS x${G.combo}` : 'BONUS!', '#ffe27a', 20, 0.9);
   a.flash = 1;
   G.hitstop = TUNING.juice.hitStop;
@@ -698,7 +702,7 @@ function spawnParticle(p) {
 }
 function popup(x, y, text, color, size = 18, life = 1) {
   const p = toScreen(x, y);
-  G.popups.push({ x: p.x, y: p.y, text, color, size, life, max: life });
+  G.popups.push({ x: p.x, y: p.y, text, color, size: size * L.s, life, max: life });
 }
 function addShake(px) {
   if (S.settings.shake) G.shake = Math.max(G.shake, px);
@@ -711,13 +715,13 @@ function update(dt) {
   G.time += dt;
   updateStars(dt);
   if (G.resetArm > 0) G.resetArm -= dt;   // ticks while paused too: the reset button lives on the pause screen
-  if (G.scene !== 'play' || G.paused || G.perks || G.jumpConfirm || G.relicPick || G.warp) return;
+  if (G.scene !== 'play' || G.paused || G.perks || G.jumpConfirm || G.relicPick || G.warp || G.hangar) return;
   G.avail = availableUpgrades();
   if (!tutLive()) return;   // tutorial is explaining a panel: hold the action
   checkLessons(dt);
   S.run.time += dt;
   if (perk('autovent') && G.heat >= TUNING.heat.max && G.phase === 'mining' && G.ast && G.ast.hp > G.ast.maxHp * 0.35) vent();   // Auto-Overdrive: only on rocks worth it
-  if ((G.ctT = (G.ctT || 0) + dt) > 0.5) { G.ctT = 0; checkContracts(); }   // tutorial is explaining a panel: hold the action
+  if ((G.ctT = (G.ctT || 0) + dt) > 0.5) { G.ctT = 0; checkContracts(); checkMedals(); }   // tutorial is explaining a panel: hold the action
   if (G.ventCd > 0) G.ventCd = Math.max(0, G.ventCd - dt);
   if (G.comboT > 0 && G.phase === 'mining' && G.hitstop <= 0) { G.comboT -= dt; if (G.comboT <= 0) G.combo = 0; }   // combos survive the trip between rocks
   if (G.banner && (G.banner.t += dt) > G.banner.life) G.banner = null;
@@ -738,13 +742,14 @@ function updateStars(dt) {
   if (G.paused) return;
   for (const s of G.stars) {
     s.y += G.starSpeed * s.z * dt;   // the ship flies up, so stars stream down
-    if (s.y > TUNING.H) { s.y -= TUNING.H - 52; s.x = Math.random() * TUNING.W; }
+    if (s.y > TUNING.H) { s.y -= TUNING.H; s.x = Math.random() * TUNING.W; }
   }
 }
 
 function updateMining(dt) {
   const a = G.ast;
   if (a.type === 'titan') updateTitan(a, dt);
+  if (a.trait) updateTrait(a, dt);
   a.flash = Math.max(0, a.flash - dt * 4);
   a.wobble = Math.max(0, a.wobble - dt * 5);
   const H = TUNING.heat;
@@ -752,7 +757,7 @@ function updateMining(dt) {
     const was = G.heat;
     G.heat = Math.min(H.max, G.heat + heatGain() * dt);
     if (was < H.max && G.heat >= H.max) { popup(SHIP.x, SHIP.y - 200, 'OVERDRIVE READY', '#7fe0ff', 18, 1.2); SFX.tone(880, 0.12, 'sine', 0.05); SFX.tone(1320, 0.16, 'sine', 0.04, null, 0.08); }
-    damage(effDps(a) * dt);
+    damage(effDps(a) * dt * (a.rush > 0 ? 0.35 : 1));
     if (G.ast) updateMiningFx(dt);
     if (G.ast) updateAutofit(dt);
     if (G.ast) { droneZaps(dt); droneHarvest(dt); }
@@ -767,7 +772,7 @@ function updateMining(dt) {
   // weak spots
   G.weakTimer -= dt;
   if (G.weakTimer <= 0) {
-    const iv = (a.type === 'titan' ? (platesUp(a).length ? rand(2.6, 3.8) : rand(0.7, 1.1)) : a.type === 'treasure' ? rand(...TUNING.treasure.weakEvery) : rand(TUNING.weak.intervalMin, TUNING.weak.intervalMax)) * (1 - TUNING.weak.sensorIntervalMult * lvl('sensor'));
+    const iv = (a.trait === 'volatile' ? 0.5 : 1) * (a.type === 'titan' ? (platesUp(a).length ? rand(2.6, 3.8) : rand(0.7, 1.1)) : a.type === 'treasure' ? rand(...TUNING.treasure.weakEvery) : rand(TUNING.weak.intervalMin, TUNING.weak.intervalMax)) * (1 - TUNING.weak.sensorIntervalMult * lvl('sensor'));
     G.weakTimer = iv;
     spawnWeak(a);
   }
@@ -910,6 +915,7 @@ function computeHint() {
   if (G.phase === 'mining' && G.ast) {
     if (G.ast.type === 'titan') return '';
     if (G.ast.type === 'treasure') return `Treasure! Crack it in ${Math.max(0, G.ast.timeLeft).toFixed(0)}s for a jackpot. Click the weak spots!`;
+    if (G.ast.trait && L.compact && !G.ast.blown) return TRAITS[G.ast.trait].tip;
     if (!S.hints.weakClicked && G.weak.length) return 'Click the glowing cracks for bonus ore!';
     if (G.heat >= TUNING.heat.max && !S.hints.vented) return 'Overdrive is charged! Press Space (or the button) to blast the rock.';
     const type = G.ast.type, cur = toolMult(S.tool, type);
@@ -932,17 +938,41 @@ function computeHint() {
 // 11. Rendering
 // =====================================================================
 const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d');
 let view = { scale: 1, ox: 0, oy: 0, dpr: 1 };
+// The layout reshapes to the window: wide windows get more space, tall or narrow ones put the upgrades under the game.
+// L.s = extra size for HUD text on small screens, L.top = height of the top bar, L.panel = where the upgrades go.
+const L = { portrait: false, s: 1, gs: 1, top: 52, PH: 900, compact: false, panel: { x: 880, y: 53, w: 320, h: 847, k: 1, cols: 1 }, tf: {} };
 function resize() {
-  const dpr = window.devicePixelRatio || 1;
-  const w = window.innerWidth, h = window.innerHeight;
+  const w = Math.max(200, window.innerWidth), h = Math.max(200, window.innerHeight), asp = w / h, dpr = Math.min(window.devicePixelRatio || 1, w * h > 2.2e6 ? 1.25 : 2);
   canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-  const s = Math.min(w / TUNING.W, h / TUNING.H);
-  view = { scale: s, ox: (w - TUNING.W * s) / 2, oy: (h - TUNING.H * s) / 2, dpr };
+  L.portrait = asp < 0.82;
+  const W = L.portrait ? 880 : asp < 4 / 3 ? 1200 : Math.min(1950, Math.round(900 * asp)), H = L.portrait ? clamp(Math.round(880 / asp), 1150, 2000) : asp < 4 / 3 ? Math.min(1480, Math.round(1200 / asp)) : 900;
+  const sc = Math.min(w / W, h / H); view = { scale: sc, ox: (w - W * sc) / 2, oy: (h - H * sc) / 2, dpr };
+  TUNING.W = W; TUNING.H = H; L.s = clamp(0.8 / sc, 1, 1.75); L.compact = L.s > 1.25;
+  const narrow = L.portrait; L.narrow = narrow; L.ts = L.compact ? Math.min(L.s, W / (narrow ? 560 : 1200)) : 1; L.top = 52 * L.ts;
+  const k = clamp(0.96 / sc, narrow ? 1.12 : 1, narrow ? 2.1 : 1.8);
+  if (narrow) { L.PH = clamp(H * 0.6, 850, 1130); TUNING.PLAY_W = 880; L.panel = { x: 0, y: L.PH, w: 880, h: H - L.PH, k }; }
+  else { L.PH = H; const pw = Math.max(320, Math.min(320 * k, W - 880)); TUNING.PLAY_W = W - pw; L.panel = { x: W - pw, y: L.top + 1, w: pw, h: H - L.top - 1, k: pw / 320 }; }
+  L.panel.cols = Math.max(1, Math.floor((L.panel.w / L.panel.k - 12) / 300));
+  L.gs = Math.min(L.s, (TUNING.PLAY_W - 24) / 600);
+  const cx = TUNING.PLAY_W / 2, extra = Math.max(0, L.PH - 900), dy = L.PH < 900 ? L.PH - 900 : extra * 0.5, push = L.compact ? 26 : 0; L.foot = L.compact ? 72 * L.s : 0;
+  CAM.cx = AST.x = SHIP.x = cx + (narrow && L.compact ? 30 : 0); CAM.cy = 460 + dy; AST.y = 320 + dy + push; SHIP.y = 705 + dy;
+  const step = L.compact ? 100 * L.ts : W > 1330 ? 152 : 144; ['iron', 'ice', 'copper', 'crystal'].forEach((r, i) => { RES_POS[r] = { x: 25 * L.ts + i * step, y: 26 * L.ts }; });
+  if (typeof G !== 'undefined' && G) { for (const st of G.stars) { st.x = Math.random() * W; st.y = Math.random() * H; } }
 }
 window.addEventListener('resize', resize);
-resize();
+// Draw a block of UI moved and scaled; its buttons and mouse position follow along
+function withT(ox, oy, k, fn, name) {
+  const m = G.mouse, keep = G.buttons; G.buttons = []; G.mouse = { x: (m.x - ox) / k, y: (m.y - oy) / k };
+  ctx.save(); ctx.translate(ox, oy); ctx.scale(k, k); fn(); ctx.restore();
+  G.buttons = keep.concat(G.buttons.map(b => ({ ...b, x: ox + b.x * k, y: oy + b.y * k, w: b.w * k, h: b.h * k }))); G.mouse = m; if (name) L.tf[name] = { ox, oy, k };
+}
+const tfRect = (n, r) => { const t = L.tf[n] || { ox: 0, oy: 0, k: 1 }; return { x: t.ox + r.x * t.k, y: t.oy + r.y * t.k, w: r.w * t.k, h: r.h * t.k }; };
+const inPlay = p => p.x < TUNING.PLAY_W && p.y < L.PH && p.y > L.top;
+function dim(col) { ctx.save(); ctx.setTransform(view.dpr * view.scale, 0, 0, view.dpr * view.scale, view.dpr * view.ox, view.dpr * view.oy); ctx.fillStyle = col; ctx.fillRect(0, 0, TUNING.W, TUNING.H); ctx.restore(); }
+// A centred window designed at w x h; it takes over all clicks
+function modal(w, h, col, fn) { G.buttons = []; dim(col); const k = Math.min(TUNING.W / (w + 24), TUNING.H / (h + 24), Math.max(1, L.portrait ? 2.2 : L.s)); withT((TUNING.W - w * k) / 2, (TUNING.H - h * k) / 2, k, () => fn(w, h)); }
 
 const font = (size, weight = 400) => { ctx.font = `${weight} ${size}px ${FONT}`; };
 function text(str, x, y, { size = 14, weight = 400, color = '#e8ecf6', align = 'left', base = 'alphabetic' } = {}) {
@@ -1015,19 +1045,20 @@ function renderPlay() {
   if (G.phase === 'mining' && G.ast) drawAsteroidLabels();
   else if (G.next) {
     const tt = travelTime();
-    text('TRAVELLING', AST.x, 448, { size: 14, weight: 700, align: 'center', color: 'rgba(232,236,246,0.55)' });
-    text(G.next.type === 'titan' ? 'Arriving: something enormous' : G.next.type === 'treasure' ? 'Arriving: TREASURE ASTEROID' : `Arriving: ${TYPES[G.next.type].name}, ${TUNING.sizes[G.next.size].label}${G.next.rich ? ' · RICH VEIN' : ''}`, AST.x, 474, { size: 18, weight: 600, align: 'center' });
-    text(`${Math.max(0, tt - G.travelT).toFixed(1)}s`, AST.x, 498, { size: 14, align: 'center', color: 'rgba(232,236,246,0.6)' });
+    text('TRAVELLING', AST.x, AST.y + 128, { size: 14 * L.s, weight: 700, align: 'center', color: 'rgba(232,236,246,0.55)' });
+    text(G.next.type === 'titan' ? 'Arriving: something enormous' : G.next.type === 'treasure' ? 'Arriving: TREASURE ASTEROID' : `Arriving: ${TYPES[G.next.type].name}, ${TUNING.sizes[G.next.size].label}${G.next.rich ? ' · RICH VEIN' : ''}`, AST.x, AST.y + 128 + 26 * L.s, { size: 18 * L.s, weight: 600, align: 'center' });
+    text(`${Math.max(0, tt - G.travelT).toFixed(1)}s`, AST.x, AST.y + 128 + 50 * L.s, { size: 14 * L.s, align: 'center', color: 'rgba(232,236,246,0.6)' });
   }
+  { const p = L.panel; ctx.fillStyle = '#0b0e1c'; ctx.fillRect(p.x, p.y, p.w, p.h); withT(p.x, p.y, p.k, () => drawPanel(p.w / p.k, p.h / p.k, p.cols), 'panel'); ctx.fillStyle = 'rgba(255,255,255,0.12)'; if (L.portrait) ctx.fillRect(p.x, p.y, p.w, 2); else ctx.fillRect(p.x, p.y, 1, p.h); }
   drawTopBar();
-  drawLeftColumn();
-  drawGoal();
-  drawHeatColumn();
+  const PW = TUNING.PLAY_W, gy = L.top + 12, q = L.s; L.goalB = gy + 52 * L.gs;
+  withT(PW / 2 - 300 * L.gs, gy, L.gs, drawGoal, 'goal');
+  withT(0, L.goalB + 16 * q - 134 * q, q, drawLeftColumn, 'left');
+  withT(PW - 880 * q, L.PH - 900 * q, q, drawHeatColumn, 'heat');
   drawShipUI();
   drawHint();
-  drawPanel();
-  drawRelics();
-  drawCombo();
+  withT(0, L.PH - 900 * q, q, drawRelics);
+  withT(PW - 880 * q, L.goalB + 16 * q - 134 * q, q, drawCombo, 'combo');
   drawFlyers();
   drawPopups();
   drawBanner();
@@ -1036,6 +1067,8 @@ function renderPlay() {
   if (G.relicPick) drawRelicPick();
   if (G.jumpConfirm) drawJumpConfirm();
   if (G.perks) drawPerks();
+  drawToasts();
+  if (G.hangar && !G.paused) drawHangar();
   drawOverlayFx();
   if (G.paused) drawPause();
 }
@@ -1058,18 +1091,20 @@ function drawAsteroidLabels() {
     const k = clamp(a.timeLeft / TUNING.treasure.time, 0, 1), urgent = a.timeLeft < 5;
     ctx.strokeStyle = urgent && Math.sin(G.time * 14) > 0 ? '#ff6a4d' : '#ffd75e'; ctx.lineWidth = 5;
     ctx.beginPath(); ctx.arc(P.x, P.y, R + 14, -Math.PI / 2, -Math.PI / 2 + k * 6.283); ctx.stroke();
-    text(`TREASURE · ${Math.max(0, a.timeLeft).toFixed(1)}s`, P.x, top - 24, { size: 18, weight: 800, align: 'center', color: urgent ? '#ff8a6a' : '#ffd75e' });
-    text('Any tool works. Click weak spots fast!', P.x, top, { size: 14, weight: 700, align: 'center', color: '#fff1a8' });
+    text(`TREASURE · ${Math.max(0, a.timeLeft).toFixed(1)}s`, P.x, top - 24 * L.s, { size: 18 * L.s, weight: 800, align: 'center', color: urgent ? '#ff8a6a' : '#ffd75e' });
+    text('Any tool works. Click weak spots fast!', P.x, top, { size: 14 * L.s, weight: 700, align: 'center', color: '#fff1a8' });
     const bw = 180, bx = P.x - bw / 2, by = P.y + R + 26;
     rr(bx, by, bw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
     rr(bx, by, Math.max(4, bw * (a.hp / a.maxHp)), 8, 4); ctx.fillStyle = '#ffd75e'; ctx.fill();
     return;
   }
-  outlined(`${TYPES[a.type].name}, ${TUNING.sizes[a.size].label}${a.rich ? ' · RICH VEIN' : ''}`, P.x, top - 24, { size: 16, weight: 600, align: 'center', color: a.rich ? '#ffd75e' : '#e8ecf6' });
+  outlined(`${TYPES[a.type].name}, ${TUNING.sizes[a.size].label}${a.rich ? ' · RICH VEIN' : ''}`, P.x, top - 24 * L.s, { size: 16 * L.s, weight: 600, align: 'center', color: a.rich ? '#ffd75e' : '#e8ecf6' });
   const m = toolMult(S.tool, a.type);
   const col = m >= 1.5 ? '#5be38a' : m < 1 ? '#ff7a6a' : '#e8ecf6';
   const tag = m >= 1.5 ? 'FAST' : m < 1 ? 'SLOW' : 'OK';
-  outlined(`${TUNING.tools[S.tool].name} x${m} ${tag}`, P.x, top, { size: 14, weight: 700, align: 'center', color: col });
+  outlined(`${TUNING.tools[S.tool].name} x${m} ${tag}`, P.x, top, { size: 14 * L.s, weight: 700, align: 'center', color: col });
+  if (a.trait && L.compact) { const t = TRAITS[a.trait]; outlined(`${t.name}${a.trait === 'volatile' ? `  ${a.pops || 0}/4` : a.rush > 0 ? '  OPEN' : ''}`, P.x, top + 22 * L.s, { size: 14 * L.s, weight: 900, align: 'center', color: t.col }); }
+  else if (a.trait) { const t = TRAITS[a.trait]; outlined(`${t.name}${a.trait === 'volatile' ? `  ${a.pops || 0}/4` : a.rush > 0 ? '  OPEN' : ''}`, P.x, P.y + R + 50 * L.s, { size: 14 * L.s, weight: 900, align: 'center', color: t.col }); outlined(t.tip, P.x, P.y + R + 68 * L.s, { size: 12 * L.s, weight: 600, align: 'center', color: '#e8ecf6' }); }
   const bw = 180, bx = P.x - bw / 2, by = P.y + R + 22;
   rr(bx, by, bw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
   rr(bx, by, Math.max(4, bw * (a.hp / a.maxHp)), 8, 4); ctx.fillStyle = TYPES[a.type].edge; ctx.fill();
@@ -1250,160 +1285,140 @@ function drawMiningFx() {
   ctx.restore();
 }
 
-// ---------- Ship art: each hull's static body is painted once (lit plates, shadows, greebles) into a
-// cached canvas; flames, heat glow, the scanner dish and the tool turrets are drawn live on top.
-const ShipArt = (() => {
-  const RES = 3;   // cache pixels per ship unit
-  let c = null, seed = 7;
-  const OCH = ['#5e4718', '#b08834', '#e8c676'], GRY = ['#22262e', '#4b5260', '#8d96a8'], STL = ['#3a404c', '#7d8596', '#c7ccd6'], DRK = ['#111319', '#262a33', '#454b58'];
-  const RUST = ['#4a3020', '#8a5a36', '#c08a5c'], WORN = ['#3e3a32', '#7a7262', '#b8ad94'], EDGE = '#0b0d12';
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
-  const poly = p => { c.beginPath(); p.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); };
-  const bbox = p => [Math.min(...p.map(q => q[0])), Math.min(...p.map(q => q[1])), Math.max(...p.map(q => q[0])), Math.max(...p.map(q => q[1]))];
-  const sx = (s, x) => s * x;
-  function plate(p, pal, lw = 1.6) {
-    const [x0, y0, x1, y1] = bbox(p);
-    const g = c.createLinearGradient(x0, y0, x0 + (x1 - x0) * 0.25, y1);
-    g.addColorStop(0, pal[2]); g.addColorStop(0.5, pal[1]); g.addColorStop(1, pal[0]);
-    poly(p); c.fillStyle = g; c.fill();
-    c.save(); poly(p); c.clip();
-    c.translate(1.6, 1.6); poly(p); c.strokeStyle = 'rgba(255,255,255,0.32)'; c.lineWidth = 2; c.stroke();
-    c.translate(-3.2, -3.2); poly(p); c.strokeStyle = 'rgba(0,0,0,0.5)'; c.lineWidth = 2.4; c.stroke();
-    c.restore();
-    poly(p); c.strokeStyle = EDGE; c.lineWidth = lw; c.stroke();
-  }
-  const rplate = (x, y, w, h, pal, lw) => plate([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], pal, lw);
-  function shadow(p, dx = 8, dy = 12, blur = 12) { c.save(); c.filter = `blur(${blur * RES}px)`; c.translate(dx, dy); poly(p); c.fillStyle = 'rgba(0,0,0,0.6)'; c.fill(); c.restore(); }
-  function greeble(x, y, w, h, n = 10, tone = 'grey') {
-    for (let i = 0; i < n; i++) {
-      const gw = 3 + rnd() * Math.min(14, w * 0.4), gh = 2 + rnd() * Math.min(10, h * 0.4);
-      const gx = x + rnd() * Math.max(1, w - gw), gy = y + rnd() * Math.max(1, h - gh), k = rnd();
-      if (k < 0.45) { c.fillStyle = tone === 'grey' ? `rgba(${k < 0.2 ? '255,255,255,0.10' : '0,0,0,0.28'})` : `rgba(${k < 0.2 ? '255,240,200,0.14' : '40,25,0,0.28'})`; c.fillRect(gx, gy, gw, gh); c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = 0.6; c.strokeRect(gx, gy, gw, gh); }
-      else if (k < 0.75) { c.fillStyle = 'rgba(0,0,0,0.4)'; for (let v = 0; v < gw; v += 2) c.fillRect(gx + v, gy, 1, gh); }
-      else { c.fillStyle = 'rgba(0,0,0,0.45)'; c.beginPath(); c.arc(gx, gy, 1 + rnd() * 1.5, 0, 6.283); c.fill(); }
-    }
-  }
-  function seams(lines, a = 0.45) { c.strokeStyle = `rgba(0,0,0,${a})`; c.lineWidth = 1; for (const [x0, y0, x1, y1] of lines) { c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); } c.strokeStyle = 'rgba(255,255,255,0.12)'; for (const [x0, y0, x1, y1] of lines) { c.beginPath(); c.moveTo(x0 + 1, y0 + 1); c.lineTo(x1 + 1, y1 + 1); c.stroke(); } }
-  function hazard(x, y, w, h) { c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.fillStyle = '#111'; c.fillRect(x, y, w, h); c.fillStyle = '#e8b93c'; const s = Math.min(w, h); for (let i = x - s * 2; i < x + w + s * 2; i += s * 1.6) { poly([[i, y + h], [i + s * 0.8, y + h], [i + s * 1.6, y], [i + s * 0.8, y]]); c.fill(); } c.restore(); }
-  function lights(x, y, n, dx, col = '#9fe8ff', s = 1.6) { for (let i = 0; i < n; i++) { c.fillStyle = col; c.shadowColor = col; c.shadowBlur = 6 * RES; c.fillRect(x + i * dx - s / 2, y - s / 2, s * 1.6, s); } c.shadowBlur = 0; }
-  function windows(x, y, n, dx, w = 3, h = 2, col = '#bfeeff') { c.fillStyle = col; c.shadowColor = '#7fd8ff'; c.shadowBlur = 4 * RES; for (let i = 0; i < n; i++) c.fillRect(x + i * dx, y, w, h); c.shadowBlur = 0; }
-  // engine housings only: the flames are drawn live
-  function nozzleL(x, y, r) { rplate(x, y - r, 9, r * 2, DRK, 1.2); }
-  function nozzleD(x, y, r) { rplate(x - r, y - 8, r * 2, 9, DRK, 1.2); }
-  // armoured turret ring: the tool head sits on it
-  function mount(x, y, s = 1, ring = '#c99a3a') {
-    c.save(); c.translate(x, y); c.scale(s, s);
-    c.fillStyle = 'rgba(0,0,0,0.5)'; c.beginPath(); c.arc(1.5, 2, 11, 0, 6.283); c.fill();
-    const rg = c.createRadialGradient(-3, -3, 1, 0, 0, 11); rg.addColorStop(0, '#9aa2b3'); rg.addColorStop(1, '#2b3039');
-    c.fillStyle = rg; c.beginPath(); c.arc(0, 0, 10, 0, 6.283); c.fill(); c.strokeStyle = EDGE; c.lineWidth = 1.2; c.stroke();
-    c.strokeStyle = ring; c.lineWidth = 1.4; c.beginPath(); c.arc(0, 0, 7.5, 0, 6.283); c.stroke();
-    c.restore();
-  }
-  function cockpit(x, y, w, h) {
-    const g = c.createLinearGradient(x, y - h, x, y + h); g.addColorStop(0, '#d6f6ff'); g.addColorStop(0.4, '#4aa8d8'); g.addColorStop(1, '#0e2a44');
-    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, w, h, 0, 0, 6.283); c.fill(); c.strokeStyle = EDGE; c.lineWidth = 1.2; c.stroke();
-    c.fillStyle = 'rgba(255,255,255,0.6)'; c.beginPath(); c.ellipse(x - w * 0.3, y - h * 0.35, w * 0.25, h * 0.3, -0.4, 0, 6.283); c.fill();
-  }
-  function rustPatch(x, y, r) { const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, 'rgba(120,60,20,0.55)'); g.addColorStop(1, 'rgba(120,60,20,0)'); c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 6.283); c.fill(); }
-  function navLights(x, y) { for (const [lx, col] of [[-x, '#ff4a4a'], [x, '#4aff7a']]) { c.fillStyle = col; c.shadowColor = col; c.shadowBlur = 10 * RES; c.beginPath(); c.arc(lx, y, 2.4, 0, 6.283); c.fill(); } c.shadowBlur = 0; }
 
-  // ---- tier 1 · PROSPECTOR (Scrapper with side thrusters)
+// =====================================================================
+// Ship painter. Each hull is drawn as three layers (colour, height, lights), then lit per pixel:
+// bevels, cast shadows, dirt in the creases and bare metal on worn edges. Painted once and cached.
+// =====================================================================
+const PAINTS = [
+  { id: 'guild',  name: 'Guild Ochre',   A: '#d09a34', B: '#5d6473', C: '#959dad', D: '#2b2f39', from: null },
+  { id: 'rust',   name: 'Rust Belt Red', A: '#a8452c', B: '#5a5550', C: '#a39a8c', D: '#2c2826', from: 'rust' },
+  { id: 'frost',  name: 'Whiteout',      A: '#dfe8ee', B: '#5f7687', C: '#a9c3d2', D: '#27333d', from: 'frost' },
+  { id: 'prism',  name: 'Prism Teal',    A: '#1f9e9a', B: '#4c5568', C: '#9aa6c0', D: '#262b3a', from: 'prism' },
+  { id: 'ember',  name: 'Cinder',        A: '#e0561c', B: '#33323a', C: '#77747c', D: '#191a20', from: 'ember' },
+  { id: 'grave',  name: 'Salvager',      A: '#6f8a3a', B: '#5b5f52', C: '#9a9d88', D: '#2a2d26', from: 'grave' },
+  { id: 'giants', name: 'Titan Gold',    A: '#f0c050', B: '#24262e', C: '#c9a861', D: '#14151a', from: 'giants' },
+];
+const ShipArt = (() => {
+  const RES = 2.6, DEPTH = 15;   // cache pixels per ship unit; units of height for a full-white height map
+  let a = null, h = null, e = null, seed = 7, pal = PAINTS[0];
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const all = f => { f(a); f(h); f(e); };
+  const g = z => { const v = Math.round(clamp(z, 0, 1) * 255); return `rgb(${v},${v},${v})`; };
+  const path = (c, p) => { c.beginPath(); p.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); };
+  const box = (x, y, w, q, r = 0) => (r ? [[x + r, y], [x + w - r, y], [x + w, y + r], [x + w, y + q - r], [x + w - r, y + q], [x + r, y + q], [x, y + q - r], [x, y + r]] : [[x, y], [x + w, y], [x + w, y + q], [x, y + q]]);
+  function plate(p, role, z, bev = 2) {   // a slab at height z whose edges slope over `bev` units
+    path(a, p); a.fillStyle = pal[role] || role; a.fill();
+    h.save(); path(h, p); h.clip(); h.fillStyle = g(z * 0.45); h.fill(); h.filter = `blur(${bev * RES * 0.5}px)`; const s = 1; h.fillStyle = g(z); path(h, p); h.fill(); h.filter = 'none'; h.restore();
+    a.save(); path(a, p); a.lineWidth = 0.7; a.strokeStyle = 'rgba(0,0,0,0.45)'; a.stroke(); a.restore(); return s;
+  }
+  function cyl(x, y, w, q, vertical, z0, z1, role) {   // half-round drum
+    a.fillStyle = pal[role] || role; a.fillRect(x, y, w, q);
+    const gr = vertical ? h.createLinearGradient(x, 0, x + w, 0) : h.createLinearGradient(0, y, 0, y + q);
+    for (let i = 0; i <= 10; i++) gr.addColorStop(i / 10, g(z0 + (z1 - z0) * Math.sin(i / 10 * Math.PI))); h.fillStyle = gr; h.fillRect(x, y, w, q);
+  }
+  function dome(x, y, r, z0, z1, role) { a.fillStyle = pal[role] || role; a.beginPath(); a.arc(x, y, r, 0, 6.283); a.fill(); const gr = h.createRadialGradient(x, y, 0, x, y, r); for (let i = 0; i <= 8; i++) gr.addColorStop(i / 8, g(z0 + (z1 - z0) * Math.sqrt(1 - (i / 8) ** 2))); h.fillStyle = gr; h.beginPath(); h.arc(x, y, r, 0, 6.283); h.fill(); }
+  function groove(x0, y0, x1, y1, w = 0.9, k = 0.4) { for (const c of [h, a]) { c.strokeStyle = `rgba(0,0,0,${c === h ? k : k * 0.7})`; c.lineWidth = w; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); } }
+  function pipe(pts, w, z, role = 'C') { for (let i = 0; i < 4; i++) for (const c of i ? [h] : [h, a]) { c.lineJoin = c.lineCap = 'round'; c.lineWidth = w * (1 - i * 0.24); c.strokeStyle = c === h ? g(z * (0.55 + 0.45 * Math.sin((i + 1) / 4 * 1.57))) : pal[role]; c.beginPath(); pts.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y))); c.stroke(); } }
+  function panels(x, y, w, q, z, min = 9) {   // split a surface into slightly different panels with seams between them
+    if (w < min * 2 && q < min * 2 || (w * q < min * min * 9 && rnd() < 0.22)) {
+      const d = rnd(); a.fillStyle = d < 0.5 ? `rgba(0,0,0,${d * 0.22})` : `rgba(255,255,255,${(d - 0.5) * 0.16})`; a.fillRect(x, y, w, q);
+      h.fillStyle = d < 0.5 ? `rgba(0,0,0,${d * 0.12})` : `rgba(255,255,255,${(d - 0.5) * 0.1})`; h.fillRect(x, y, w, q);
+      const k = rnd(); if (w > 7 && q > 5) { if (k < 0.1) slats(x + 1.6, y + 1.6, w - 3.2, q - 3.2); else if (k < 0.2) plate(box(x + 2, y + 2, w - 4, q - 4, 0.8), 'C', z + 0.07, 1); else if (k < 0.42) for (const [u, v] of [[1.5, 1.5], [w - 1.5, 1.5], [1.5, q - 1.5], [w - 1.5, q - 1.5]]) dome(x + u, y + v, 0.55, z, z + 0.08, 'C'); }
+      return;
+    }
+    const f = 0.32 + rnd() * 0.36;
+    if (w > q) { const m = w * f; panels(x, y, m, q, z, min); panels(x + m, y, w - m, q, z, min); groove(x + m, y, x + m, y + q); } else { const m = q * f; panels(x, y, w, m, z, min); panels(x, y + m, w, q - m, z, min); groove(x, y + m, x + w, y + m); }
+  }
+  function slats(x, y, w, q) { const n = Math.max(2, Math.round((w > q ? w : q) / 1.9)); a.fillStyle = 'rgba(0,0,0,0.35)'; a.fillRect(x, y, w, q); for (let i = 0; i < n; i++) { h.fillStyle = 'rgba(0,0,0,0.4)'; if (w > q) h.fillRect(x + i * w / n, y, w / n * 0.55, q); else h.fillRect(x, y + i * q / n, w, q / n * 0.55); } }
+  function hazard(x, y, w, q) { a.save(); a.beginPath(); a.rect(x, y, w, q); a.clip(); a.fillStyle = '#17181c'; a.fillRect(x, y, w, q); a.fillStyle = '#e0ae34'; const s = Math.min(w, q) * 1.1; for (let i = -s * 2; i < Math.max(w, q) + s * 2; i += s * 1.7) { path(a, w > q ? [[x + i, y + q], [x + i + s * 0.8, y + q], [x + i + s * 1.8, y], [x + i + s, y]] : [[x, y + i], [x, y + i + s * 0.8], [x + w, y + i + s * 1.8], [x + w, y + i + s]]); a.fill(); } a.restore(); }
+  function lamp(x, y, r, col) { a.fillStyle = '#111'; a.beginPath(); a.arc(x, y, r * 1.4, 0, 6.283); a.fill(); e.fillStyle = col; e.beginPath(); e.arc(x, y, r, 0, 6.283); e.fill(); }
+  function windows(x, y, n, dx, w, q, dy = 0) { for (let i = 0; i < n; i++) { const u = x + i * dx, v = y + i * dy; a.fillStyle = '#0c1a24'; a.fillRect(u - 0.4, v - 0.4, w + 0.8, q + 0.8); if (rnd() < 0.86) { e.fillStyle = rnd() < 0.7 ? '#bfeaff' : '#ffe0a0'; e.fillRect(u, v, w, q); } } }
+  function glass(x, y, w, q) { const gr = a.createLinearGradient(x - w, y - q, x + w, y + q); gr.addColorStop(0, '#9fe6ff'); gr.addColorStop(0.45, '#2a6f96'); gr.addColorStop(1, '#0b2233'); a.fillStyle = '#1a1d24'; a.beginPath(); a.ellipse(x, y, w + 1.3, q + 1.3, 0, 0, 6.283); a.fill(); a.fillStyle = gr; a.beginPath(); a.ellipse(x, y, w, q, 0, 0, 6.283); a.fill(); h.save(); h.translate(x, y); h.scale(1, q / w); const hg = h.createRadialGradient(0, 0, 0, 0, 0, w); for (let i = 0; i <= 6; i++) hg.addColorStop(i / 6, g(0.6 + 0.3 * Math.sqrt(1 - (i / 6) ** 2))); h.fillStyle = hg; h.beginPath(); h.arc(0, 0, w, 0, 6.283); h.fill(); h.restore(); e.fillStyle = 'rgba(140,220,255,0.25)'; e.beginPath(); e.ellipse(x, y, w, q, 0, 0, 6.283); e.fill(); }
+  function decal(str, x, y, s, col = 'rgba(20,20,24,0.75)', rot = 0) { a.save(); a.translate(x, y); a.rotate(rot); a.font = `900 ${s}px ${FONT}`; a.textAlign = 'center'; a.textBaseline = 'middle'; a.fillStyle = col; a.fillText(str, 0, 0); a.restore(); }
+  function bell(x, y, r, left) {   // engine bell with a glowing throat
+    if (left) { cyl(x - 1, y - r * 0.7, 10, r * 1.4, false, 0.2, 0.55, 'D'); cyl(x - 6, y - r, 7, r * 2, false, 0.25, 0.75, 'C'); groove(x - 3, y - r, x - 3, y + r, 0.8, 0.5); e.fillStyle = '#6fc4ff'; e.fillRect(x - 6.3, y - r * 0.65, 1.3, r * 1.3); }
+    else { cyl(x - r * 0.7, y - 9, r * 1.4, 10, true, 0.2, 0.55, 'D'); cyl(x - r, y - 2, r * 2, 6, true, 0.25, 0.75, 'C'); groove(x - r, y + 1, x + r, y + 1, 0.8, 0.5); e.fillStyle = '#6fc4ff'; e.fillRect(x - r * 0.65, y + 3, r * 1.3, 1.2); }
+  }
+  function mount(x, y, s = 1) { dome(x, y, 12 * s, 0.35, 0.5, 'D'); a.fillStyle = pal.C; a.beginPath(); a.arc(x, y, 10.4 * s, 0, 6.283); a.fill(); h.fillStyle = g(0.78); h.beginPath(); h.arc(x, y, 10.4 * s, 0, 6.283); h.fill(); a.strokeStyle = pal.A; a.lineWidth = 2.2 * s; a.beginPath(); a.arc(x, y, 8.6 * s, 0, 6.283); a.stroke(); dome(x, y, 6.6 * s, 0.6, 0.72, 'D'); for (let i = 0; i < 8; i++) dome(x + Math.cos(i * 0.785) * 8.6 * s, y + Math.sin(i * 0.785) * 8.6 * s, 0.8 * s, 0.78, 0.9, 'C'); }
+  function tank(x, y, w, q, role, z = 0.7) { cyl(x, y, w, q, w < q, 0.25, z, role); const long = w < q ? q : w, n = Math.max(2, Math.round(long / 11)); for (let i = 1; i < n; i++) { const t = i / n; if (w < q) groove(x, y + q * t, x + w, y + q * t, 1.3, 0.5); else groove(x + w * t, y, x + w * t, y + q, 1.3, 0.5); } }
+  function truss(x, y, w, q) { plate(box(x, y, w, q), 'D', 0.25, 1); for (let i = 0; i < w / q; i++) { pipe([[x + i * q, y + 2], [x + (i + 1) * q, y + q - 2]], 2, 0.45); pipe([[x + i * q, y + q - 2], [x + (i + 1) * q, y + 2]], 2, 0.45); } pipe([[x, y + 2], [x + w, y + 2]], 3, 0.6); pipe([[x, y + q - 2], [x + w, y + q - 2]], 3, 0.6); }
+
+  // ---- tier 1 · PROSPECTOR: a patched-up tug with one gun and a flaw or two
   function prospector() {
-    seed = 151;
-    const hull = [[-16, -52], [16, -52], [26, -38], [28, 30], [18, 46], [-18, 46], [-28, 30], [-26, -38]];
-    shadow([...hull, [-40, -20], [40, -20]]);
-    nozzleD(-10, 54, 5); nozzleD(10, 54, 5);
-    for (const s of [-1, 1]) { rplate(s < 0 ? -36 : 26, -24, 10, 34, DRK, 1.2); nozzleD(s * 31, 16, 3); }
-    plate(hull, WORN, 2);
-    plate([[11, 0], [25, 0], [25, 22], [11, 22]], RUST, 1.2); plate([[-25, -30], [-11, -30], [-11, -12], [-25, -12]], STL, 1.2);
-    rustPatch(-12, 16, 10);
-    plate([[-18, -52], [18, -52], [12, -66], [-12, -66]], DRK, 1.5);
-    rplate(-8, -32, 16, 44, DRK, 1.2); greeble(-7, -30, 14, 40, 8);
-    hazard(-24, 30, 48, 4); cockpit(-14, 4, 6, 9); navLights(27, 30);
-    mount(0, -58, 1.1, '#b3a07c');
+    seed = 151; bell(-10, 50, 5.5); bell(10, 50, 5.5);
+    for (const s of [-1, 1]) { pipe([[s * 24, -14], [s * 32, -14]], 4, 0.4, 'D'); tank(s < 0 ? -37 : 26, -26, 11, 36, 'C', 0.6); bell(s * 31.5, 13, 3.6); }
+    plate([[-15, -52], [15, -52], [26, -38], [28, 28], [18, 45], [-18, 45], [-28, 28], [-26, -38]], 'B', 0.55, 5); panels(-22, -40, 44, 74, 0.55, 8);
+    plate([[-19, -44], [-10, -44], [-10, -20], [-24, -20], [-24, -36]], 'A', 0.66, 2); plate([[10, -2], [25, -2], [25, 22], [10, 22]], '#8a5a3a', 0.64, 1.6); decal('07', 17.5, 10, 10, 'rgba(240,225,200,0.75)');
+    pipe([[-20, -10], [-20, 18], [-8, 26]], 2.6, 0.7); hazard(-23, 30, 46, 4); glass(-2, 6, 7, 11);
+    plate([[-17, -48], [17, -48], [12, -68], [-12, -68]], 'D', 0.5, 3); mount(0, -58, 1.05); lamp(-26, 28, 1.6, '#ff4a4a'); lamp(26, 28, 1.6, '#4aff7a'); windows(12, -34, 3, 4, 2.4, 2);
   }
-  // ---- tier 2 · EXCAVATOR (pod-gun excavator: a gun at the front of each pod)
+  // ---- tier 2 · EXCAVATOR: twin gun pods either side of an open ore bay
   function excavator() {
-    seed = 211;
-    const pw = 22, px = 32, py0 = -56, py1 = 52;
-    const pod = s => [[sx(s, px - 2), py0 + 10], [sx(s, px + 12), py0 - 2], [sx(s, px + pw + 2), py0 + 4], [sx(s, px + pw + 4), py1 - 8], [sx(s, px + pw - 2), py1 + 4], [sx(s, px + 2), py1 - 2]];
-    shadow([[-(px + pw), py0], [px + pw, py0], [px + pw, py1 + 6], [-(px + pw), py1 + 6], [-22, -74], [22, -74]]);
-    for (const x of [-14, 0, 14]) nozzleD(x, 64, 5);
-    for (const s of [-1, 1]) nozzleD(s * (px + pw / 2), py1 + 8, 5);
-    for (const s of [-1, 1]) { plate(pod(s), OCH, 1.8); greeble(s > 0 ? px + 4 : -(px + pw), py0 + 14, pw - 4, py1 - py0 - 24, 8, 'ochre'); hazard(s > 0 ? px + 2 : -(px + pw), py0 + 20, pw - 2, 4); }
-    plate([[-24, -58], [24, -58], [32, -46], [32, 42], [24, 58], [-24, 58], [-32, 42], [-32, -46]], GRY, 2);
-    plate([[-28, -58], [28, -58], [18, -70], [-18, -70]], DRK, 1.4); hazard(-24, -60, 48, 4);
-    rplate(-22, -26, 44, 54, DRK, 1.4);
-    c.strokeStyle = '#9c7428'; c.lineWidth = 2.5; for (const x of [-11, 0, 11]) { c.beginPath(); c.moveTo(x, -26); c.lineTo(x, 28); c.stroke(); }
-    plate([[4, -50], [24, -50], [24, -32], [4, -32]], STL, 1.2); windows(6, -47, 3, 6, 4, 3);
-    hazard(-26, 40, 52, 5);
-    navLights(px + pw - 2, py1 - 12);
-    mount(-44, -52); mount(44, -52);
+    seed = 211; for (const x of [-14, 0, 14]) bell(x, 60, 5.5); for (const s of [-1, 1]) bell(s * 43, 56, 6);
+    for (const s of [-1, 1]) { pipe([[s * 26, -20], [s * 40, -20]], 6, 0.42, 'D'); pipe([[s * 26, 24], [s * 40, 24]], 6, 0.42, 'D'); const p = [[30, -46], [42, -62], [55, -56], [58, 42], [51, 54], [33, 50]].map(([x, y]) => [s * x, y]); plate(p, 'A', 0.62, 5); panels(s < 0 ? -55 : 33, -34, 22, 78, 0.62, 8); hazard(s < 0 ? -56 : 32, -36, 24, 4); plate(box(s * 44 - 8, -1, 16, 16, 2), 'A', 0.7, 1.5); decal(s < 0 ? 'EX' : '12', s * 44, 7.5, 10); tank(s < 0 ? -61 : 55, -10, 6, 34, 'C', 0.6); }
+    plate([[-23, -58], [23, -58], [32, -44], [32, 42], [24, 57], [-24, 57], [-32, 42], [-32, -44]], 'B', 0.58, 5); panels(-28, -40, 56, 88, 0.58, 9);
+    plate([[-27, -56], [27, -56], [17, -74], [-17, -74]], 'D', 0.52, 4); hazard(-22, -58, 44, 4); glass(0, -48, 9, 5);
+    plate(box(-22, -30, 44, 60, 3), 'D', 0.24, 2); for (let i = 0; i < 26; i++) dome(-17 + rnd() * 34, -24 + rnd() * 48, 2 + rnd() * 3, 0.2, 0.42, ['#7a6a58', '#6a5a4c', '#8fb8cc', '#a8683c'][i % 4]);
+    for (const x of [-11, 0, 11]) pipe([[x, -31], [x, 31]], 2.8, 0.72, 'A'); for (const y of [-31, 31]) pipe([[-23, y], [23, y]], 3.4, 0.74, 'C');
+    windows(-26, -30, 1, 0, 2, 8); hazard(-26, 40, 52, 4.5); mount(-44, -52); mount(44, -52); lamp(-55, 40, 1.8, '#ff4a4a'); lamp(55, 40, 1.8, '#4aff7a');
   }
-  // ---- tier 3 · LEVIATHAN (barge-bulwark: ore holds behind an armoured bow), drawn 1.5x and shifted
+  // ---- tier 3 · LEVIATHAN: side-on ore barge, guns on the rail facing the rock
   function leviathan() {
-    seed = 521;
-    c.translate(30, 0); c.scale(1.5, 1.5);
-    const hull = [[-86, -26], [40, -28], [68, -20], [86, 0], [68, 20], [40, 28], [-86, 26], [-94, 0]];
-    shadow([...hull, [-74, -42], [30, -42]], 6, 9, 9);
-    nozzleL(-106, -10, 7); nozzleL(-106, 10, 7);
-    plate(hull, GRY, 1.6);
-    plate([[36, -28], [68, -20], [86, 0], [68, 20], [36, 28], [50, 0]], OCH, 1.4); hazard(58, -5, 20, 10);
-    for (const hx of [-72, -34, 4]) { rplate(hx, -18, 34, 36, OCH, 1.1); seams([[hx + 11, -18, hx + 11, 18], [hx + 23, -18, hx + 23, 18]], 0.5); greeble(hx + 2, -16, 30, 32, 5, 'ochre'); }
-    rplate(-78, -38, 112, 9, DRK, 1.1);
-    plate([[-94, 0], [-86, -26], [-80, -26], [-80, 26], [-86, 26]], STL, 1); windows(-87, -10, 4, 6, 2.2, 3);
-    c.fillStyle = '#0d0f14'; c.fillRect(-74, 20, 112, 5);   // heat-vent channel (vents glow live)
-    navLights(0, 0);
-    for (const x of [-64, -36, -8, 20]) mount(x, -36, 0.95);
+    seed = 521; all(c => { c.translate(30, 0); c.scale(1.5, 1.5); }); bell(-99, -10, 7.5, true); bell(-99, 10, 7.5, true);
+    plate([[-88, -26], [40, -28], [68, -20], [86, 0], [68, 20], [40, 28], [-88, 26], [-95, 12], [-95, -12]], 'B', 0.5, 5); panels(-88, -24, 126, 48, 0.5, 8);
+    plate([[36, -27], [67, -19], [84, 0], [67, 19], [36, 27], [48, 0]], 'A', 0.64, 4); panels(50, -13, 16, 26, 0.64, 6); hazard(68, -5, 13, 10); glass(56, 0, 5, 7);
+    for (const x of [-72, -34, 4]) { plate(box(x, -18, 34, 36, 3), 'A', 0.6, 3); panels(x + 3, -15, 28, 30, 0.6, 7); for (const u of [11, 23]) pipe([[x + u, -18], [x + u, 18]], 1.8, 0.8, 'C'); }
+    plate(box(-31, -7, 28, 14, 2), 'A', 0.7, 1.5); decal('LV-3', -17, 0.5, 9); plate(box(-80, -40, 114, 11, 2), 'D', 0.44, 2); pipe([[-78, -31], [32, -31]], 2.4, 0.6); hazard(-78, -29.6, 110, 1.8);
+    plate([[-95, -10], [-88, -24], [-78, -24], [-78, 24], [-88, 24], [-95, 10]], 'C', 0.66, 3); windows(-86, -14, 6, 0, 2.6, 2.6, 5); plate(box(-74, 20, 112, 5), '#0d0f14', 0.2, 1);
+    for (const x of [-64, -36, -8, 20]) mount(x, -36, 0.95); lamp(-92, -16, 1.4, '#ff4a4a'); lamp(-92, 16, 1.4, '#4aff7a'); lamp(82, 0, 1.6, '#ffffff');
   }
-  // ---- tier 4 · COLOSSUS (Orca-Hulk: command section, cargo block, gun section, six guns)
-  function section(x0, x1, w, pal) { plate([[x0, -w], [x1 - 12, -w], [x1, -w + 12], [x1, w - 12], [x1 - 12, w], [x0, w], [x0 - 10, w - 10], [x0 - 10, -w + 10]], pal, 2); greeble(x0 + 4, -w + 4, x1 - x0 - 12, w - 12, 18, pal === OCH ? 'ochre' : 'grey'); greeble(x0 + 4, 10, x1 - x0 - 12, w - 14, 18, pal === OCH ? 'ochre' : 'grey'); }
+  // ---- tier 4 · COLOSSUS: command section, cargo block and gun section on one spine
+  function section(x0, x1, w, role) { plate([[x0, -w], [x1 - 12, -w], [x1, -w + 12], [x1, w - 12], [x1 - 12, w], [x0, w], [x0 - 11, w - 11], [x0 - 11, -w + 11]], role, 0.54, 6); panels(x0 - 6, -w + 6, x1 - x0, w * 2 - 12, 0.54, 11); }
   function colossus() {
-    seed = 621;
-    c.translate(-60, 0);   // shifted aft so the bow clears the heat gauge
-    shadow([[-250, -52], [250, -52], [272, 0], [250, 52], [-250, 52]], 12, 16);
-    for (const y of [-24, 0, 24]) nozzleL(-268, y, 9);
-    rplate(-240, -12, 480, 24, DRK, 1.6); lights(-230, 0, 46, 10);
-    section(-252, -150, 40, GRY);
-    plate([[-138, -54], [60, -54], [60, 54], [-138, 54]], GRY, 2.2);
-    for (let i = 0; i < 3; i++) { const x = -132 + i * 66; rplate(x, -48, 60, 96, OCH, 1.6); seams([[x, -16, x + 60, -16], [x, 16, x + 60, 16]], 0.5); greeble(x + 3, -46, 54, 92, 10, 'ochre'); }
-    section(76, 250, 44, GRY);
-    c.fillStyle = '#0d0f14'; c.fillRect(86, 26, 150, 8);   // heat-vent channel
-    plate([[230, -44], [272, -24], [272, 24], [230, 44]], OCH, 1.8); hazard(246, -6, 20, 12);
-    plate([[-240, -58], [-170, -58], [-160, -40], [-244, -40]], STL, 1.8); windows(-232, -53, 10, 6);
-    // gun rail over the cargo block, sockets on the gun section
-    plate([[-128, -54], [44, -54], [38, -64], [-122, -64]], OCH, 1.6); hazard(-118, -58, 152, 3);
-    for (const x of [-100, -40, 20]) mount(x, -62, 1.15);
-    for (const x of [120, 165, 210]) { rplate(x - 14, -46, 28, 12, STL, 1.4); mount(x, -40, 1.15); }
-    navLights(0, 0);
+    seed = 621; all(c => c.translate(-60, 0)); for (const y of [-24, 0, 24]) bell(-260, y, 10, true);
+    truss(-240, -13, 470, 26); section(-250, -152, 40, 'B');
+    plate(box(-140, -55, 202, 110, 6), 'B', 0.4, 4);
+    for (let i = 0; i < 3; i++) { const x = -133 + i * 66; plate(box(x, -48, 58, 96, 4), 'A', 0.62, 4); panels(x + 4, -44, 50, 26, 0.62, 9); panels(x + 4, 18, 50, 26, 0.62, 9); tank(x + 6, -14, 46, 13, 'C', 0.86); tank(x + 6, 2, 46, 13, 'C', 0.86); hazard(x + 4, 43, 50, 3); plate(box(x + 13, 21, 32, 19, 2), 'A', 0.7, 1.5); decal(['01', '02', '03'][i], x + 29, 31, 15); }
+    pipe([[-150, 34], [-140, 50], [62, 50], [76, 34]], 4, 0.6); pipe([[-150, -30], [-142, -51], [66, -51], [80, -34]], 3.4, 0.62);
+    section(78, 250, 44, 'B'); plate(box(96, -20, 116, 34, 5), 'A', 0.7, 4); decal('COLOSSUS', 154, -2, 17); plate(box(86, 26, 150, 8), '#0d0f14', 0.2, 1);
+    plate([[226, -44], [270, -24], [272, 0], [270, 24], [226, 44], [236, 0]], 'A', 0.68, 6); hazard(248, -6, 18, 12); for (const s of [-1, 1]) pipe([[238, s * 26], [262, s * 15]], 3, 0.8);
+    plate([[-242, -60], [-168, -60], [-156, -38], [-248, -38]], 'C', 0.74, 4); windows(-236, -54, 14, 5, 3, 2.4); windows(-238, -47, 15, 5, 3, 2.4); plate(box(-214, -22, 44, 44, 8), 'C', 0.72, 4); dome(-192, 0, 15, 0.7, 0.95, 'D'); dome(-192, 0, 9, 0.85, 1, 'A'); windows(-246, -22, 8, 0, 3, 3, 6); pipe([[-228, -60], [-228, -74]], 1.8, 0.6); lamp(-228, -75, 1.4, '#ff4a4a');
+    plate([[-130, -53], [46, -53], [38, -66], [-122, -66]], 'D', 0.5, 3); hazard(-120, -56, 156, 2.6);
+    for (const x of [-100, -40, 20]) mount(x, -62, 1.15); for (const x of [120, 165, 210]) { plate(box(x - 16, -50, 32, 18, 4), 'D', 0.6, 2); mount(x, -40, 1.15); }
+    for (let i = 0; i < 6; i++) lamp(-120 + i * 34, 53, 1, '#ffcf7a'); lamp(268, -10, 2, '#ffffff'); lamp(268, 10, 2, '#ffffff'); lamp(-258, 28, 2, '#4aff7a'); lamp(-258, -28, 2, '#ff4a4a');
   }
-  const DESIGNS = [
-    { draw: prospector, box: [-50, -80, 50, 70] },
-    { draw: excavator, box: [-70, -84, 70, 80] },
-    { draw: leviathan, box: [-150, -80, 175, 72] },
-    { draw: colossus, box: [-350, -96, 252, 96] },
-  ];
-  const cache = [];
-  // The browser can silently wipe off-screen canvases (long pause in a background tab, GPU reset),
-  // so a lost cache is detected and repainted.
-  const lost = a => (a.ctx.isContextLost && a.ctx.isContextLost()) || a.cv.width === 0;
-  function get(tier) {
-    if (cache[tier] && !lost(cache[tier])) return cache[tier];
-    const d = DESIGNS[tier], [x0, y0, x1, y1] = d.box;
-    const cv = document.createElement('canvas');
-    cv.width = Math.ceil((x1 - x0) * RES); cv.height = Math.ceil((y1 - y0) * RES);
-    c = cv.getContext('2d');
-    cv.addEventListener('contextlost', () => { cache[tier] = null; });
-    cv.addEventListener('contextrestored', () => { cache[tier] = null; });
-    const cctx = c;
-    c.scale(RES, RES); c.translate(-x0, -y0); c.lineJoin = 'round';
-    d.draw();
-    c = null;
-    return (cache[tier] = { cv, ctx: cctx, x0, y0, w: x1 - x0, h: y1 - y0 });
+  const DESIGNS = [{ draw: prospector, box: [-50, -80, 50, 66] }, { draw: excavator, box: [-70, -84, 70, 74] }, { draw: leviathan, box: [-140, -82, 168, 52] }, { draw: colossus, box: [-342, -90, 224, 66] }];
+
+  let tile = null;
+  function blur(src, W, H, r) { const t = new Float32Array(W * H), o = new Float32Array(W * H), n = 2 * r + 1; for (let y = 0; y < H; y++) { let s = 0; const q = y * W; for (let x = -r; x < W; x++) { if (x + r < W) s += src[q + x + r]; if (x - r - 1 >= 0) s -= src[q + x - r - 1]; if (x >= 0) t[q + x] = s / n; } } for (let x = 0; x < W; x++) { let s = 0; for (let y = -r; y < H; y++) { if (y + r < H) s += t[(y + r) * W + x]; if (y - r - 1 >= 0) s -= t[(y - r - 1) * W + x]; if (y >= 0) o[y * W + x] = s / n; } } return o; }
+  function light(A, Hc, E, W, H) {
+    if (!tile) { tile = new Float32Array(65536); for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) tile[y * 256 + x] = Noise.fbm(x / 22, y / 22, 77, 4); }
+    const ia = A.getContext('2d').getImageData(0, 0, W, H), pa = ia.data, ph = Hc.getContext('2d').getImageData(0, 0, W, H).data, raw = new Float32Array(W * H);
+    for (let i = 0; i < raw.length; i++) raw[i] = ph[i * 4] / 255 * DEPTH * RES;
+    const z = blur(raw, W, H, 1), wide = blur(z, W, H, 9), fine = blur(z, W, H, 3), steps = [3, 6, 10, 15, 21];
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x, j = i * 4; if (!pa[j + 3]) continue;
+      const nx = (z[i - 1] - z[i + 1]) * 0.55, ny = (z[i - W] - z[i + W]) * 0.55, inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+      let sh = 1; for (const s of steps) { const X = x - s, Y = y - s; if (X < 0 || Y < 0) break; const d = z[Y * W + X] - z[i] - s * 0.85; if (d > 0) sh = Math.min(sh, Math.max(0.3, 1 - d * 0.22)); }
+      const dif = Math.max(0, (nx * -0.52 + ny * -0.6 + 0.6) * inv) * sh, spec = Math.pow(Math.max(0, (nx * -0.33 + ny * -0.39 + 0.86) * inv), 34) * sh * 0.55;
+      const n = tile[((y & 255) << 8) + (x & 255)], n2 = tile[(((y * 3) & 255) << 8) + ((x >> 2) & 255)], ao = clamp(1 - (wide[i] - z[i]) * 0.07, 0.45, 1.1), edge = clamp((z[i] - fine[i] - 0.5) * 0.55, 0, 1) * (n > 0.44 ? 1 : 0.25), dirt = clamp((n2 - 0.5) * 2, 0, 0.26), k = (0.2 + dif * 1.12) * ao * (0.86 + n * 0.3) * (1 - dirt * 0.7);
+      for (let q = 0; q < 3; q++) { const c = pa[j + q] + (208 - pa[j + q]) * edge * 0.62; pa[j + q] = c * k + spec * 205; }
+    }
+    const cx = A.getContext('2d'); cx.setTransform(1, 0, 0, 1, 0, 0); cx.putImageData(ia, 0, 0);
+    cx.globalCompositeOperation = 'lighter'; cx.filter = `blur(${2.6 * RES}px)`; cx.drawImage(E, 0, 0); cx.filter = `blur(${0.8 * RES}px)`; cx.drawImage(E, 0, 0); cx.filter = 'none'; cx.globalCompositeOperation = 'source-over'; cx.drawImage(E, 0, 0);
   }
-  // repaint fresh whenever the tab comes back into view, in case the cache was cleared without notice
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) cache.length = 0; });
-  function draw(ctx, tier) { const a = get(tier); ctx.drawImage(a.cv, a.x0, a.y0, a.w, a.h); }
+  const cache = {}, lost = q => (q.ctx.isContextLost && q.ctx.isContextLost()) || q.cv.width === 0;
+  function get(tier, paint) {
+    const id = tier + (paint || S.settings.paint || 'guild'); if (cache[id] && !lost(cache[id])) return cache[id];
+    pal = PAINTS.find(p => id === tier + p.id) || PAINTS[0];
+    const d = DESIGNS[tier], [x0, y0, x1, y1] = d.box, W = Math.ceil((x1 - x0) * RES), H = Math.ceil((y1 - y0) * RES);
+    const cs = [0, 1, 2].map(() => { const c = document.createElement('canvas'); c.width = W; c.height = H; const q = c.getContext('2d', { willReadFrequently: true }); q.scale(RES, RES); q.translate(-x0, -y0); return c; });
+    [a, h, e] = cs.map(c => c.getContext('2d')); d.draw(); a = h = e = null; light(cs[0], cs[1], cs[2], W, H);
+    return (cache[id] = { cv: cs[0], ctx: cs[0].getContext('2d'), x0, y0, w: x1 - x0, h: y1 - y0 });
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) for (const k in cache) delete cache[k]; });
+  function draw(ctx, tier, paint) { const q = get(tier, paint); ctx.drawImage(q.cv, q.x0, q.y0, q.w, q.h); }
   return { draw, get };
 })();
 
@@ -1578,57 +1593,43 @@ function drawPopups() {
   ctx.globalAlpha = 1;
 }
 function drawTopBar() {
-  ctx.fillStyle = 'rgba(10,12,24,0.92)'; ctx.fillRect(0, 0, TUNING.W, 52);
-  ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(0, 52, TUNING.W, 1);
+  const W = TUNING.W, q = L.ts; ctx.fillStyle = 'rgba(9,11,22,0.95)'; ctx.fillRect(0, 0, W, L.top); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(0, L.top, W, 1);
   for (const k of ['iron', 'ice', 'copper', 'crystal']) {
-    const p = RES_POS[k], pop = 1 + G.pop[k] * 0.25;
-    const known = (k !== 'copper' || S.seenMetallic) && (k !== 'crystal' || S.seenCrystal);
-    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(pop, pop);
-    ctx.fillStyle = known ? RES[k].color : '#444b5c';
-    ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(9, 0); ctx.lineTo(0, 9); ctx.lineTo(-9, 0); ctx.closePath(); ctx.fill();
-    ctx.restore();
-    text(known ? `${RES[k].name}  ${fmt(G.disp[k])}` : '???', p.x + 18, p.y + 6, { size: 16, weight: 600, color: known ? '#e8ecf6' : '#7a8090' });
+    const p = RES_POS[k], pop = (1 + G.pop[k] * 0.25) * q, known = (k !== 'copper' || S.seenMetallic) && (k !== 'crystal' || S.seenCrystal);
+    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(pop, pop); ctx.fillStyle = known ? RES[k].color : '#444b5c'; ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(9, 0); ctx.lineTo(0, 9); ctx.lineTo(-9, 0); ctx.closePath(); ctx.fill(); ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(0, 0); ctx.lineTo(-9, 0); ctx.closePath(); ctx.fill(); ctx.restore();
+    text(known ? (L.compact ? fmt(G.disp[k]) : `${RES[k].name}  ${fmt(G.disp[k])}`) : '???', p.x + 17 * q, p.y + 6 * q, { size: 16 * q, weight: 600, color: known ? '#e8ecf6' : '#8a90a0' });
   }
-  text(`Sector ${S.meta.sector}`, 596, 32, { size: 14, weight: 700, color: S.meta.jumps ? CHARTER : 'rgba(232,236,246,0.7)' });
-  if (S.meta.jumps > 0 || S.meta.charters > 0) {
-    button(682, 10, 124, 32, { label: '', on: () => { G.perks = { afterJump: false }; sfx.click(); } });
-    charterIcon(700, 26, 7);
-    text(`Perks · ${S.meta.charters}`, 714, 31, { size: 14, weight: 600 });
-  }
-  button(814, 10, 140, 32, { label: 'Pause  [P]', size: 14, on: () => { G.paused = true; } });
-  // mining speed: changes only when you upgrade (ship, tool power, drones), so it's a steady scoreboard for upgrades
-  const sp = Math.round(miningSpeed()), rock = G.ast || G.next;
-  text(`Mining speed ${sp.toLocaleString()}`, TUNING.W - 16, 26, { size: 16, weight: 700, align: 'right' });
-  if (rock) {
-    const m = toolMult(S.tool, rock.type), tag = m >= 1.5 ? 'FAST' : m < 1 ? 'SLOW' : 'OK';
-    text(`x${m} ${tag} on ${G.ast ? 'this' : 'next'} rock`, TUNING.W - 16, 43, { size: 11, align: 'right', color: m >= 1.5 ? '#8ff0b0' : m < 1 ? '#ff9a8c' : 'rgba(232,236,246,0.65)' });
-  }
+  withT(W, 0, q, () => {
+    if (L.narrow) {
+      const pw = L.compact ? 62 : 110; button(-12 - pw, 9, pw, 34, { label: L.compact ? 'II' : 'Pause  [P]', on: () => { G.paused = true; } });
+      if (S.meta.jumps > 0 || S.meta.charters > 0) { const x = -20 - pw - 72; button(x, 9, 70, 34, { label: '', on: () => { G.perks = { afterJump: false }; sfx.click(); } }); charterIcon(x + 16, 26, 7); text(fmt(S.meta.charters), x + 29, 31, { size: 14, weight: 600 }); }
+      return;
+    }
+    const sp = Math.round(miningSpeed()), rock = G.ast || G.next; text(`Mining speed ${fmt(sp)}`, -16, 26, { size: 16, weight: 700, align: 'right' });
+    if (rock) { const m = toolMult(S.tool, rock.type), tag = m >= 1.5 ? 'FAST' : m < 1 ? 'SLOW' : 'OK'; text(`x${m} ${tag} on ${G.ast ? 'this' : 'next'} rock`, -16, 43, { size: 11, align: 'right', color: m >= 1.5 ? '#8ff0b0' : m < 1 ? '#ff9a8c' : 'rgba(232,236,246,0.65)' }); }
+    button(-346, 10, 120, 32, { label: 'Pause  [P]', on: () => { G.paused = true; } });
+    if (S.meta.jumps > 0 || S.meta.charters > 0) { button(-474, 10, 120, 32, { label: '', on: () => { G.perks = { afterJump: false }; sfx.click(); } }); charterIcon(-457, 26, 7); text(`Perks · ${fmt(S.meta.charters)}`, -443, 31, { size: 14, weight: 600 }); }
+  });
+  if (!L.narrow && !L.compact) text(W > 1330 ? `Sector ${S.meta.sector} · ${sector().name}` : `Sector ${S.meta.sector}`, RES_POS.crystal.x + 140 + (W > 1330 ? 24 : 0), 32, { size: 14, weight: 700, color: sector().glow });
 }
 function drawLeftColumn() {
-  text('NEXT ROCKS', 16, 150, { size: 11, weight: 700, color: 'rgba(232,236,246,0.55)' });
-  G.queue.slice(0, previewCount()).forEach((a, i) => {
-    const x = 16, y = 160 + i * 58, w = 196, h = 50;
-    rr(x, y, w, h, 8); ctx.fillStyle = 'rgba(8,10,20,0.72)'; ctx.fill();
-    ctx.strokeStyle = a.rich || a.type === 'treasure' ? '#ffd75e' : 'rgba(255,255,255,0.18)'; ctx.lineWidth = a.type === 'treasure' ? 2 : 1; ctx.stroke();
-    const art = rockArt(a), r = a.size === 'S' ? 28 : a.size === 'M' ? 38 : 48;
-    ctx.drawImage(art.base, x + 26 - r / 2, y + 25 - r / 2, r, r);
-    text(a.type === 'treasure' ? 'TREASURE!' : `${TYPES[a.type].name}, ${TUNING.sizes[a.size].label}${a.rich ? ' ★' : ''}`, x + 50, y + 21, { size: 14, weight: a.type === 'treasure' ? 800 : 600, color: a.rich || a.type === 'treasure' ? '#ffd75e' : '#e8ecf6' });
-    text(a.type === 'treasure' ? `${TUNING.treasure.time}s to crack it, any tool` : `best: ${TUNING.tools[bestOwnedTool(a.type)].name}`, x + 50, y + 39, { size: 11, color: 'rgba(232,236,246,0.6)' });
+  if (!G.queue.length) return;
+  const n = Math.min(previewCount(), L.narrow && L.s > 1.4 ? 2 : L.compact ? 3 : 4), pick = G.queue.length > 1;
+  text(pick ? 'NEXT ROCKS · CLICK TO PICK' : 'NEXT ROCK', 16, 150, { size: 11, weight: 700, color: 'rgba(232,236,246,0.7)' });
+  G.queue.slice(0, n).forEach((a, i) => {
+    const x = 16, y = 160 + i * 58, w = 196, h = 50, hov = pick && i > 0 && pointIn(G.mouse, x, y, w, h), gold = a.rich || a.type === 'treasure', art = rockArt(a), r = a.size === 'S' ? 30 : a.size === 'M' ? 40 : 50;
+    rr(x, y, w, h, 8); ctx.fillStyle = hov ? 'rgba(30,38,64,0.92)' : 'rgba(8,10,20,0.75)'; ctx.fill(); ctx.strokeStyle = gold ? '#ffd75e' : i === 0 ? '#7fe0ff' : hov ? '#ffffff' : 'rgba(255,255,255,0.2)'; ctx.lineWidth = gold || i === 0 ? 2 : 1; ctx.stroke();
+    ctx.drawImage(art.base, x + 28 - r / 2, y + 25 - r / 2, r, r);
+    text(a.type === 'treasure' ? 'TREASURE!' : `${TYPES[a.type].name}, ${TUNING.sizes[a.size].label}${a.rich ? ' ★' : ''}`, x + 56, y + 21, { size: 14, weight: 600, color: gold ? '#ffd75e' : '#e8ecf6' });
+    const tr = a.trait && TRAITS[a.trait]; text(tr ? tr.name : a.type === 'treasure' ? `${TUNING.treasure.time}s to crack it` : i === 0 && pick ? `up next · ${TUNING.tools[bestOwnedTool(a.type)].name}` : `best: ${TUNING.tools[bestOwnedTool(a.type)].name}`, x + 56, y + 39, { size: 11, weight: tr ? 800 : 400, color: tr ? tr.col : 'rgba(232,236,246,0.7)' });
+    if (pick && i > 0) G.buttons.push({ x, y, w, h, on: () => pickRock(i) });
   });
-  // your ship: hull, turrets, and how far each upgrade can go on this hull
-  const t = hullTier(), h = HULLS[t], by = 160 + previewCount() * 58 + 14;
-  rr(16, by, 196, 170, 8); ctx.fillStyle = 'rgba(8,10,20,0.72)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(255,215,94,0.35)'; ctx.lineWidth = 1; ctx.stroke();
-  text('YOUR SHIP', 28, by + 20, { size: 11, weight: 700, color: 'rgba(232,236,246,0.55)' });
-  text(h.name, 28, by + 42, { size: 16, weight: 700, color: '#ffd75e' });
-  text(`Tier ${t + 1} of ${HULLS.length} · ${h.turrets} turret${h.turrets > 1 ? 's' : ''}`, 28, by + 60, { size: 12, color: 'rgba(232,236,246,0.7)' });
-  [
-    `Thrusters: Mk ${ROMAN[lvl('thruster')]} of ${ROMAN[CAPS.thruster[t]]}`,
-    `Overdrive cores: ${lvl('heatsink')} of ${CAPS.heatsink[t]}`,
-    `Tool power: ${lvl('power')} of ${CAPS.power[t]}`,
-    `Scanner: Mk ${ROMAN[lvl('scantier')]} of ${ROMAN[CAPS.scantier[t]]}`,
-    `Drones: ${droneCount()} of ${CAPS.dronebay[t] + perk('drone') + relic('swarm')}`,
-  ].forEach((line, i) => text(line, 28, by + 84 + i * 17, { size: 12, color: 'rgba(232,236,246,0.8)' }));
+  const t = hullTier(), hu = HULLS[t], by = 160 + n * 58 + 14, small = L.compact || (L.narrow && L.PH < 900), h = small ? 62 : L.narrow ? 188 : 170;
+  rr(16, by, 196, h, 8); ctx.fillStyle = 'rgba(8,10,20,0.75)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,215,94,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+  if (small) { text(hu.name, 28, by + 25, { size: 16, weight: 700, color: '#ffd75e' }); text(`Mining speed ${fmt(miningSpeed())}`, 28, by + 47, { size: 14 }); return; }
+  text('YOUR SHIP', 28, by + 20, { size: 11, weight: 700, color: 'rgba(232,236,246,0.65)' }); text(hu.name, 28, by + 42, { size: 16, weight: 700, color: '#ffd75e' }); text(`Tier ${t + 1} of ${HULLS.length} · ${hu.turrets} turret${hu.turrets > 1 ? 's' : ''}`, 28, by + 60, { size: 12, color: 'rgba(232,236,246,0.75)' });
+  const rows = [`Thrusters: Mk ${ROMAN[lvl('thruster')]} of ${ROMAN[CAPS.thruster[t]]}`, `Overdrive cores: ${lvl('heatsink')} of ${CAPS.heatsink[t]}`, `Tool power: ${lvl('power')} of ${CAPS.power[t]}`, `Scanner: Mk ${ROMAN[lvl('scantier')]} of ${ROMAN[CAPS.scantier[t]]}`, `Drones: ${droneCount()} of ${CAPS.dronebay[t] + perk('drone') + relic('swarm')}`]; if (L.narrow) rows.unshift(`Mining speed: ${fmt(miningSpeed())}`);
+  rows.forEach((line, i) => text(line, 28, by + 84 + i * 17, { size: 12, color: 'rgba(232,236,246,0.85)' }));
 }
 // Clickable modules on the ship (screen-space rectangles that follow the ship's bob)
 function shipHotspots() {
@@ -1653,23 +1654,23 @@ function drawShipUI() {
   G.buttons.push({ x: t.x, y: t.y, w: t.w, h: t.h, on: () => { G.picker = G.picker === 'tool' ? null : 'tool'; sfx.click(); } });
   const tl = geom().toolLabel, tlp = tl ? toScreen(SHIP.x + SHIP.k * tl[0], SHIP.y + SHIP.k * tl[1]) : null;
   const tlx = tlp ? tlp.x : t.x + t.w + 14, tly = tlp ? tlp.y : t.y + 30;
-  text(`TOOL: ${TUNING.tools[S.tool].name}`, tlx, tly, { size: 14, weight: 700, color: TUNING.tools[S.tool].color });
-  text(better ? 'better tool available: click' : 'click to swap', tlx, tly + 17, { size: 11, color: better ? '#5be38a' : 'rgba(232,236,246,0.55)' });
+  const q = L.s; text(`TOOL: ${TUNING.tools[S.tool].name}`, tlx, tly, { size: 14 * q, weight: 700, color: TUNING.tools[S.tool].color });
+  text(better ? 'better tool available: click' : 'click to swap', tlx, tly + 17 * q, { size: 11 * q, color: better ? '#5be38a' : 'rgba(232,236,246,0.55)' });
   const sc = rectToScreen(hs.scanner), hoverS = pointIn(G.mouse, sc.x, sc.y, sc.w, sc.h) || G.picker === 'scanner';
   if (hoverS) { ctx.strokeStyle = '#e8ecf6'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(sc.cx, sc.cy, 26, 0, 6.283); ctx.stroke(); }
   G.buttons.push({ x: sc.x, y: sc.y, w: sc.w, h: sc.h, on: () => { G.picker = G.picker === 'scanner' ? null : 'scanner'; sfx.click(); } });
   const lp = geom().label ? toScreen(SHIP.x + SHIP.k * geom().label[0], SHIP.y + SHIP.k * geom().label[1]) : null;
-  const lx = lp ? lp.x : sc.x - 10, ly = lp ? lp.y : sc.cy;
-  text(`SCANNER: ${SCANNERS[S.scanner].name}`, lx, ly - 2, { size: 14, weight: 700, align: 'right', color: SCANNERS[S.scanner].color });
-  text(`Mk ${ROMAN[lvl('scantier')]} · click to swap`, lx, ly + 15, { size: 11, align: 'right', color: 'rgba(232,236,246,0.55)' });
+  let lx = lp ? lp.x : sc.x - 10, ly = lp ? lp.y : sc.cy; const lm = 12 + 128 * q; if (lx < lm) { ly -= 16 * q; lx = lm; }
+  text(`SCANNER: ${SCANNERS[S.scanner].name}`, lx, ly - 2, { size: 14 * q, weight: 700, align: 'right', color: SCANNERS[S.scanner].color });
+  text(`Mk ${ROMAN[lvl('scantier')]} · click to swap`, lx, ly + 17 * q - 2, { size: 11 * q, align: 'right', color: 'rgba(232,236,246,0.55)' });
 }
 function drawPicker() {
   if (!G.picker) return;
-  const type = G.ast ? G.ast.type : G.next ? G.next.type : null;
-  const isTool = G.picker === 'tool';
-  const ids = isTool ? TOOL_ORDER : SCANNER_ORDER;
-  const w = 270, rowH = 52, h = 44 + ids.length * (rowH + 6);
-  const x = isTool ? SHIP.x + 110 : SHIP.x - 130 - w, y = isTool ? SHIP.y - 300 : SHIP.y - 190;
+  const isTool = G.picker === 'tool', q = L.s, w = 270, h = 44 + (isTool ? TOOL_ORDER : SCANNER_ORDER).length * 58, c = toScreen(SHIP.x, SHIP.y);
+  withT(clamp(isTool ? c.x + 110 : c.x - 130 - w * q, 8, TUNING.PLAY_W - w * q - 8), clamp(c.y - (isTool ? 300 : 190), L.top + 8, L.PH - h * q - 8), q, () => pickerBody(isTool, w, h));
+}
+function pickerBody(isTool, w, h) {
+  const type = G.ast ? G.ast.type : G.next ? G.next.type : null, ids = isTool ? TOOL_ORDER : SCANNER_ORDER, rowH = 52, x = 0, y = 0;
   rr(x, y, w, h, 12);
   ctx.fillStyle = 'rgba(12,15,30,0.97)'; ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1; ctx.stroke();
@@ -1697,14 +1698,21 @@ function drawPicker() {
 
 function drawHint() {
   if (!G.hint || G.tut) return;
-  font(16, 600);
-  const w = ctx.measureText(G.hint).width + 32;
-  rr(SHIP.x - w / 2, TUNING.H - 50, w, 32, 16);
+  let q = L.s; font(16 * q, 600); let w = ctx.measureText(G.hint).width + 32 * q;
+  if (w > TUNING.PLAY_W - 16) { q *= (TUNING.PLAY_W - 16) / w; w = TUNING.PLAY_W - 16; }
+  rr(SHIP.x - w / 2, L.PH - 34 * q - 16 - L.foot, w, 32 * q, 16 * q);
   ctx.fillStyle = 'rgba(10,12,24,0.85)'; ctx.fill();
   ctx.strokeStyle = 'rgba(255,226,122,0.5)'; ctx.lineWidth = 1; ctx.stroke();
-  text(G.hint, SHIP.x, TUNING.H - 28, { size: 16, weight: 600, align: 'center', color: '#ffe9a8' });
+  text(G.hint, SHIP.x, L.PH - 12 * q - 16 - L.foot, { size: 16 * q, weight: 600, align: 'center', color: '#ffe9a8' });
 }
 function drawHeatColumn() {
+  if (L.compact) {   // small screens: one big button that fills up
+    const k = G.heat / TUNING.heat.max, full = k >= 1, x = 640, y = 832, w = 230, h = 56, go = full && G.phase === 'mining';
+    rr(x, y, w, h, 12); ctx.fillStyle = 'rgba(8,10,20,0.85)'; ctx.fill(); ctx.save(); rr(x, y, w, h, 12); ctx.clip(); ctx.fillStyle = full ? `rgba(70,190,235,${0.55 + 0.2 * Math.sin(G.time * 6)})` : 'rgba(43,108,138,0.75)'; ctx.fillRect(x, y, w * k, h); ctx.restore();
+    rr(x, y, w, h, 12); ctx.strokeStyle = full ? '#bff2ff' : 'rgba(255,255,255,0.25)'; ctx.lineWidth = full ? 2.5 : 1; ctx.stroke();
+    text(full ? 'OVERDRIVE!' : `Overdrive ${Math.round(k * 100)}%`, x + w / 2, y + 35, { size: 18, weight: 800, align: 'center' });
+    G.buttons.push({ x, y, w, h, on: () => (go ? vent() : sfx.deny()) }); return;
+  }
   const hx = 660, hy = 712, hw = 204, hh = 22, hk = G.heat / TUNING.heat.max, full = hk >= 1;
   text('OVERDRIVE', hx, hy - 8, { size: 11, weight: 700, color: full ? '#7fe0ff' : 'rgba(232,236,246,0.65)' });
   text(full ? 'READY' : `${Math.round(hk * 100)}%`, hx + hw, hy - 8, { size: 11, weight: 700, align: 'right', color: full ? '#7fe0ff' : 'rgba(232,236,246,0.7)' });
@@ -1721,39 +1729,28 @@ function drawHeatColumn() {
   });
 }
 
-function drawPanel() {
-  const px = TUNING.PLAY_W, bottom = TUNING.H - 8, step = 84;
-  let top = 94;
-  ctx.fillStyle = '#0b0e1c'; ctx.fillRect(px, 53, 320, TUNING.H - 53);
-  ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(px, 53, 1, TUNING.H);
-  // tabs once contracts exist (after the first jump)
-  const cs = S.run.contracts;
+function drawPanel(lw = 320, lh = 846, cols = 1) {
+  const bottom = lh - 8, step = 84, cs = S.run.contracts, w = (lw - 24 - (cols - 1) * 10) / cols; let top = 41;
   if (cs.length) {
-    const tabs = [['upgrades', 'UPGRADES'], ['contracts', `CONTRACTS ${cs.filter(c => c.done).length}/${cs.length}`]];
-    let tx = px + 16;
-    tabs.forEach(([id, label]) => {
-      font(12, 800); const tw = ctx.measureText(label).width, on = (G.panelTab || 'upgrades') === id;
-      text(label, tx, 82, { size: 12, weight: 800, color: on ? '#e8ecf6' : 'rgba(232,236,246,0.6)' });
-      if (on) { ctx.fillStyle = id === 'contracts' ? CHARTER : '#e8ecf6'; ctx.fillRect(tx, 88, tw, 2); }
-      G.buttons.push({ x: tx - 8, y: 60, w: tw + 16, h: 36, on: () => { G.panelTab = id; sfx.click(); } });
-      tx += tw + 28;
-    });
-    if (G.panelTab === 'contracts') { drawContracts(px); return; }
-  } else text('UPGRADES', px + 16, 82, { size: 12, weight: 800, color: 'rgba(232,236,246,0.7)' });
-  if (canJump()) { drawJumpCard(px + 12, top, 296, 76); top += step; }
-  if (!G.avail.length && !canJump()) { text('Nothing to buy yet. Keep mining!', px + 160, 130, { size: 14, align: 'center', color: 'rgba(232,236,246,0.65)' }); return; }
-  const maxScroll = Math.max(0, G.avail.length * step - (bottom - top));
+    const tabs = [['upgrades', 'UPGRADES'], ['contracts', `CONTRACTS ${cs.filter(c => c.done).length}/${cs.length}`]]; let tx = 16;
+    tabs.forEach(([id, label]) => { font(12, 800); const tw = ctx.measureText(label).width, on = (G.panelTab || 'upgrades') === id; text(label, tx, 25, { size: 12, weight: 800, color: on ? '#e8ecf6' : 'rgba(232,236,246,0.65)' }); if (on) { ctx.fillStyle = id === 'contracts' ? CHARTER : '#e8ecf6'; ctx.fillRect(tx, 31, tw, 2); } G.buttons.push({ x: tx - 8, y: 3, w: tw + 16, h: 34, on: () => { G.panelTab = id; sfx.click(); } }); tx += tw + 28; });
+    if (G.panelTab === 'contracts') { G.panelMax = 0; drawContracts(0, cols, w); return; }
+  } else text('UPGRADES', 16, 25, { size: 12, weight: 800, color: 'rgba(232,236,246,0.75)' });
+  if (!L.compact && !cs.length) text('B buys the best pick', lw - 14, 25, { size: 11, align: 'right', color: 'rgba(232,236,246,0.6)' });
+  if (canJump()) { drawJumpCard(12, top, lw - 24, 76); top += step; }
+  if (!G.avail.length && !canJump()) { G.panelMax = 0; text('Nothing to buy yet. Keep mining!', lw / 2, 77, { size: 14, align: 'center', color: 'rgba(232,236,246,0.65)' }); return; }
+  const maxScroll = Math.max(0, Math.ceil(G.avail.length / cols) * step - (bottom - top));
   G.panelMax = maxScroll;
   G.panelScroll = clamp(G.panelScroll || 0, 0, maxScroll);
   const goal = G.avail.find(it => !it.locked);   // the same upgrade the goal banner points at
-  ctx.save(); ctx.beginPath(); ctx.rect(px, top - 4, 320, bottom - top + 4); ctx.clip();
+  ctx.save(); ctx.beginPath(); ctx.rect(0, top - 4, lw, bottom - top + 4); ctx.clip();
   G.avail.forEach((it, i) => {
-    const x = px + 12, y = top + i * step - G.panelScroll, w = 296, h = 76;
+    const x = 12 + (i % cols) * (w + 10), y = top + Math.floor(i / cols) * step - G.panelScroll, h = 76;
     if (y + h < top - 4 || y > bottom) return;
     const locked = it.locked > 0, isHull = !!it.u.hull;
     const afford = !locked && canAfford(it.cost), isGoal = it === goal && afford;
     const hover = !locked && pointIn(G.mouse, x, y, w, h);
-    if (!locked && y >= top - 4 && y + h <= bottom + 4) G.buttons.push({ x, y, w, h, on: () => buy(it) });
+    { const y0 = Math.max(y, top - 4), y1 = Math.min(y + h, bottom); if (y1 - y0 > 14) G.buttons.push({ x, y: y0, w, h: y1 - y0, on: () => (locked ? sfx.deny() : buy(it)) }); }
     rr(x, y, w, h, 10);
     // hierarchy: the next buy is filled and bold; other affordable cards get a quiet green edge; the rest stay neutral
     ctx.fillStyle = locked ? 'rgba(255,255,255,0.02)' : isGoal ? (hover ? 'rgba(91,227,138,0.26)' : 'rgba(91,227,138,0.17)')
@@ -1792,12 +1789,13 @@ function drawPanel() {
   ctx.restore();
   // scroll cues: fade at the edges and a thin scrollbar when the list overflows
   if (maxScroll > 0) {
-    if (G.panelScroll > 0) { const g = ctx.createLinearGradient(0, top - 4, 0, top + 24); g.addColorStop(0, 'rgba(11,14,28,0.95)'); g.addColorStop(1, 'rgba(11,14,28,0)'); ctx.fillStyle = g; ctx.fillRect(px + 1, top - 4, 319, 28); }
-    if (G.panelScroll < maxScroll) { const g = ctx.createLinearGradient(0, bottom - 40, 0, bottom); g.addColorStop(0, 'rgba(11,14,28,0)'); g.addColorStop(1, 'rgba(11,14,28,0.95)'); ctx.fillStyle = g; ctx.fillRect(px + 1, bottom - 40, 319, 48); text('scroll for more', px + 160, TUNING.H - 12, { size: 12, align: 'center', color: 'rgba(232,236,246,0.65)' }); }
+    if (G.panelScroll > 0) { const g = ctx.createLinearGradient(0, top - 4, 0, top + 24); g.addColorStop(0, 'rgba(11,14,28,0.95)'); g.addColorStop(1, 'rgba(11,14,28,0)'); ctx.fillStyle = g; ctx.fillRect(1, top - 4, lw - 2, 28); }
+    if (G.panelScroll < maxScroll) { const g = ctx.createLinearGradient(0, bottom - 40, 0, bottom); g.addColorStop(0, 'rgba(11,14,28,0)'); g.addColorStop(1, 'rgba(11,14,28,0.95)'); ctx.fillStyle = g; ctx.fillRect(1, bottom - 40, lw - 2, 48); text(L.compact ? 'drag for more' : 'scroll for more', lw / 2, lh - 9, { size: 12, align: 'center', color: 'rgba(232,236,246,0.65)' }); }
     const trackH = bottom - top, barH = Math.max(40, trackH * trackH / (trackH + maxScroll));
-    rr(px + 312, top + (trackH - barH) * (G.panelScroll / maxScroll), 4, barH, 2); ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fill();
+    rr(lw - 7, top + (trackH - barH) * (G.panelScroll / maxScroll), 4, barH, 2); ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fill();
   }
 }
+
 
 // =====================================================================
 // Prestige: Sector Jump, Guild Charters, perk tree, contracts
@@ -1827,6 +1825,7 @@ const headStartText = l => Object.entries(HEAD_START[l]).map(([k, v]) => `${v} $
 const droneCount = () => lvl('dronebay') + perk('drone') + relic('swarm');
 
 function newRun() { return { time: 0, value: 0, treasures: 0, crystals: 0, rich: 0, weak: 0, bestCombo: 0, hullAt: {}, droneBought: false, contracts: [], titanDone: false, titanIn: null, relics: [], relicOwed: 0, raiders: 0, raidIn: null }; }
+function applyPerkNow(id) { if (id === 'lance' && !S.tools.includes('lance')) { S.tools.push('lance'); S.up.lance = 1; } if (id === 'thrust') S.up.thruster = Math.max(lvl('thruster'), 1); }
 function applyStartPerks() {
   const hs = HEAD_START[perk('headstart')];
   if (hs) for (const k in hs) S.res[k] += hs[k];
@@ -1932,53 +1931,35 @@ function drawJumpCard(x, y, w, h) {
 
 // ---- Perk tree: three branches, each perk needs the one above it
 function drawPerks() {
-  G.buttons = [];
-  ctx.fillStyle = 'rgba(5,6,12,0.94)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
-  const P = G.perks;
-  text('Guild perks', 60, 78, { size: 32, weight: 800 });
-  text(P.afterJump ? `Welcome to ${sector().name}. ${sector().rule} You earned ${P.earned.total} charters on the jump.` : 'Permanent upgrades. They carry over every Sector Jump.', 60, 106, { size: 14, color: 'rgba(232,236,246,0.75)' });
-  charterIcon(TUNING.W - 230, 72, 10);
-  text(`${S.meta.charters}`, TUNING.W - 212, 80, { size: 28, weight: 800, color: CHARTER });
-  text('charters to spend', TUNING.W - 212 + 16 + String(S.meta.charters).length * 16, 79, { size: 14, color: 'rgba(232,236,246,0.7)' });
-  const colW = 330, gap = 30, x0 = (TUNING.W - (3 * colW + 2 * gap)) / 2, cardH = 112, step = 142, y0 = 170;
-  PERK_BRANCHES.forEach((b, bi) => {
-    const bx = x0 + bi * (colW + gap);
-    text(b.toUpperCase(), bx, y0 - 16, { size: 12, weight: 800, color: 'rgba(232,236,246,0.65)' });
-    PERKS.filter(p => p.branch === bi).forEach((p, i) => {
-      const y = y0 + i * step, l = perk(p.id), maxed = l >= p.max;
-      const unlocked = !p.req || perk(p.req) > 0, cost = maxed ? 0 : p.cost[l], afford = unlocked && !maxed && S.meta.charters >= cost;
-      if (i > 0) { ctx.fillStyle = unlocked ? 'rgba(127,224,255,0.5)' : 'rgba(255,255,255,0.12)'; ctx.fillRect(bx + 28, y - (step - cardH), 2, step - cardH); }
-      rr(bx, y, colW, cardH, 10);
-      ctx.fillStyle = l > 0 ? 'rgba(127,224,255,0.1)' : 'rgba(255,255,255,0.04)'; ctx.fill();
-      ctx.strokeStyle = afford ? CHARTER : l > 0 ? 'rgba(127,224,255,0.45)' : 'rgba(255,255,255,0.14)'; ctx.lineWidth = afford ? 2 : 1; ctx.stroke();
-      text(p.name, bx + 16, y + 26, { size: 16, weight: 700, color: unlocked ? '#e8ecf6' : 'rgba(232,236,246,0.55)' });
-      for (let k = 0; k < p.max; k++) { ctx.fillStyle = k < l ? CHARTER : 'rgba(255,255,255,0.16)'; ctx.beginPath(); ctx.arc(bx + colW - 20 - (p.max - 1 - k) * 14, y + 21, 4.5, 0, 6.283); ctx.fill(); }
-      wrapText(p.desc(l), bx + 16, y + 48, colW - 32, 17, { size: 12, color: unlocked ? 'rgba(232,236,246,0.75)' : 'rgba(232,236,246,0.55)' });
-      if (maxed) text('MAXED', bx + colW - 16, y + cardH - 16, { size: 11, weight: 800, align: 'right', color: CHARTER });
-      else if (!unlocked) text(`Needs ${PERKS.find(q => q.id === p.req).name}`, bx + 16, y + cardH - 16, { size: 12, weight: 600, color: 'rgba(255,215,94,0.8)' });
-      else {
-        const bw = 112;
-        button(bx + colW - bw - 12, y + cardH - 42, bw, 32, { label: `Buy · ${cost}`, size: 14, active: afford, disabled: !afford, border: afford ? CHARTER : undefined,
-          on: () => { S.meta.charters -= cost; S.meta.perks[p.id] = l + 1; if (p.id === 'lance' || p.id === 'thrust') applyStartPerks(); sfx.buy(); save(); } });
-        if (!afford) text(`need ${cost - S.meta.charters} more`, bx + 16, y + cardH - 16, { size: 12, color: 'rgba(232,236,246,0.6)' });
-      }
-    });
+  const P = G.perks, slim = L.portrait, w0 = slim ? 480 : 1070, h0 = slim ? 1124 : 850;
+  modal(w0, h0, 'rgba(5,6,12,0.95)', () => {
+    text('Guild perks', 20, 46, { size: slim ? 26 : 32, weight: 900 }); charterIcon(w0 - 34, 36, 11); text(fmt(S.meta.charters), w0 - 52, 46, { size: 28, weight: 900, align: 'right', color: CHARTER });
+    wrapText(P.afterJump ? `Welcome to ${sector().name}. ${sector().rule} You earned ${P.earned.total} charters.` : 'Permanent upgrades. They carry over every Sector Jump.', 20, 72, w0 - 40, 18, { size: 14, color: 'rgba(232,236,246,0.8)' });
+    const buyPerk = (p, l, cost) => () => { if (S.meta.charters < cost || perk(p.id) !== l) return; S.meta.charters -= cost; S.meta.perks[p.id] = l + 1; if (p.id === 'lance' || p.id === 'thrust') applyPerkNow(p.id); if (p.id === 'relic' && P.afterJump) S.run.relicOwed++; if (p.id === 'headstart' && P.afterJump) { const n = HEAD_START[l + 1], o = HEAD_START[l] || {}; for (const k in n) { S.res[k] += n[k] - (o[k] || 0); G.disp[k] = S.res[k]; } } sfx.buy(); save(); };
+    const card = (p, x, y, w, h) => {
+      const l = perk(p.id), maxed = l >= p.max, open = !p.req || perk(p.req) > 0, cost = maxed ? 0 : p.cost[l], ok = open && !maxed && S.meta.charters >= cost;
+      rr(x, y, w, h, 10); ctx.fillStyle = l > 0 ? 'rgba(127,224,255,0.12)' : 'rgba(255,255,255,0.05)'; ctx.fill(); ctx.strokeStyle = ok ? CHARTER : l > 0 ? 'rgba(127,224,255,0.45)' : 'rgba(255,255,255,0.14)'; ctx.lineWidth = ok ? 2 : 1; ctx.stroke();
+      text(p.name, x + 14, y + 23, { size: 16, weight: 700, color: open ? '#e8ecf6' : 'rgba(232,236,246,0.6)' }); font(16, 700); const dx = x + 26 + ctx.measureText(p.name).width; for (let k = 0; k < p.max; k++) { ctx.fillStyle = k < l ? CHARTER : 'rgba(255,255,255,0.2)'; ctx.beginPath(); ctx.arc(dx + k * 13, y + 18, 4.5, 0, 6.283); ctx.fill(); }
+      wrapText(p.desc(l), x + 14, y + 42, w - (slim ? 124 : 28), 16, { size: 12, color: open ? 'rgba(232,236,246,0.8)' : 'rgba(232,236,246,0.6)' });
+      const by = y + h - (slim ? h / 2 + 16 : 42); if (maxed) text('MAXED', x + w - 14, by + 21, { size: 12, weight: 800, align: 'right', color: CHARTER });
+      else if (!open) text(slim ? 'LOCKED' : `Needs ${PERKS.find(q => q.id === p.req).name}`, slim ? x + w - 14 : x + 14, by + 21, { size: 12, weight: 600, align: slim ? 'right' : 'left', color: 'rgba(255,215,94,0.85)' });
+      else button(x + w - 104, by, 92, 32, { label: `Buy · ${cost}`, active: ok, disabled: !ok, border: ok ? CHARTER : undefined, on: buyPerk(p, l, cost) });
+    };
+    const y0 = 128; let yb;
+    if (slim) { let y = y0; PERK_BRANCHES.forEach((b, bi) => { text(b.toUpperCase(), 20, y, { size: 12, weight: 800, color: 'rgba(232,236,246,0.7)' }); y += 8; PERKS.filter(p => p.branch === bi).forEach(p => { card(p, 12, y, w0 - 24, 62); y += 66; }); y += 14; }); yb = 998; }
+    else { PERK_BRANCHES.forEach((b, bi) => { const x = 10 + bi * 355; text(b.toUpperCase(), x, y0, { size: 12, weight: 800, color: 'rgba(232,236,246,0.7)' }); PERKS.filter(p => p.branch === bi).forEach((p, i) => { const y = y0 + 12 + i * 140; if (i) { ctx.fillStyle = perk(p.req) ? 'rgba(127,224,255,0.5)' : 'rgba(255,255,255,0.14)'; ctx.fillRect(x + 28, y - 28, 2, 28); } card(p, x, y, 340, 112); }); }); yb = 694; }
+    const l = S.meta.mastery || 0, cost = 6 + 2 * l, ok = S.meta.charters >= cost, x0 = slim ? 12 : 10, w = w0 - 2 * x0; rr(x0, yb, w, 56, 10); ctx.fillStyle = 'rgba(255,215,94,0.08)'; ctx.fill(); ctx.strokeStyle = ok ? '#ffd75e' : 'rgba(255,215,94,0.35)'; ctx.lineWidth = ok ? 2 : 1; ctx.stroke();
+    text(`Guild Mastery ${l}`, x0 + 14, yb + (slim ? 24 : 35), { size: slim ? 16 : 18, weight: 800, color: '#ffd75e' }); text('+5% mining speed and +5% ore, forever. No limit.', x0 + (slim ? 14 : 206), yb + (slim ? 43 : 34), { size: slim ? 12 : 14, color: 'rgba(232,236,246,0.9)' });
+    button(x0 + w - 104, yb + 12, 92, 32, { label: `Buy · ${cost}`, active: ok, disabled: !ok, on: () => { if (S.meta.charters < cost) return; S.meta.charters -= cost; S.meta.mastery = l + 1; sfx.buy(); save(); } });
+    button(w0 / 2 - 130, yb + 68, 260, 48, { label: P.afterJump ? `Start Sector ${S.meta.sector}` : 'Close  [Esc]', size: 16, active: true, on: () => { G.perks = null; } });
   });
-  {   // endless sink once the tree fills up
-    const l = S.meta.mastery || 0, cost = 6 + 2 * l, ok = S.meta.charters >= cost, w = 3 * colW + 2 * gap, y = 734;
-    rr(x0, y, w, 56, 10); ctx.fillStyle = 'rgba(255,215,94,0.07)'; ctx.fill(); ctx.strokeStyle = ok ? '#ffd75e' : 'rgba(255,215,94,0.35)'; ctx.lineWidth = ok ? 2 : 1; ctx.stroke();
-    text(`Guild Mastery ${l}`, x0 + 16, y + 35, { size: 18, weight: 800, color: '#ffd75e' }); text('+5% mining speed and +5% ore, forever. No limit.', x0 + 206, y + 34, { size: 14, color: 'rgba(232,236,246,0.85)' });
-    button(x0 + w - 124, y + 12, 112, 32, { label: `Buy · ${cost}`, active: ok, disabled: !ok, on: () => { S.meta.charters -= cost; S.meta.mastery = l + 1; sfx.buy(); save(); } });
-  }
-  const label = P.afterJump ? `Start Sector ${S.meta.sector}` : 'Close  [Esc]';
-  button(TUNING.W / 2 - 120, TUNING.H - 84, 240, 48, { label, size: 16, active: true, on: () => { G.perks = null; } });
 }
 
 // ---- Contracts tab in the right panel
-function drawContracts(px) {
+function drawContracts(px, cols = 1, cw = 296) {
   const list = S.run.contracts;
   list.forEach((c, i) => {
-    const x = px + 12, y = 104 + i * 104, w = 296, h = 92, d = contractDef(c), goal = contractGoal(c), prog = Math.min(goal, d.prog());
+    const x = px + 12 + (i % cols) * (cw + 10), y = 51 + Math.floor(i / cols) * 104, w = cw, h = 92, d = contractDef(c), goal = contractGoal(c), prog = Math.min(goal, d.prog());
     rr(x, y, w, h, 10);
     ctx.fillStyle = c.done ? 'rgba(127,224,255,0.12)' : 'rgba(255,255,255,0.04)'; ctx.fill();
     ctx.strokeStyle = c.done ? CHARTER : c.failed ? 'rgba(255,122,106,0.5)' : 'rgba(255,255,255,0.14)'; ctx.lineWidth = c.done ? 2 : 1; ctx.stroke();
@@ -1992,9 +1973,10 @@ function drawContracts(px) {
       rr(x + 120, y + h - 22, Math.max(6, (w - 132) * prog / goal), 8, 4); ctx.fillStyle = CHARTER; ctx.fill();
     }
   });
-  text('Contracts pay Guild Charters the moment', px + 16, 104 + list.length * 104 + 14, { size: 12, color: 'rgba(232,236,246,0.65)' });
-  text('you finish them. New ones every jump.', px + 16, 104 + list.length * 104 + 32, { size: 12, color: 'rgba(232,236,246,0.65)' });
+  text('Contracts pay Guild Charters the moment', px + 16, 51 + Math.ceil(list.length / cols) * 104 + 14, { size: 12, color: 'rgba(232,236,246,0.65)' });
+  text('you finish them. New ones every jump.', px + 16, 51 + Math.ceil(list.length / cols) * 104 + 32, { size: 12, color: 'rgba(232,236,246,0.65)' });
 }
+
 
 // =====================================================================
 // Painted rocks and skies. Both are shaded per pixel once, cached on a canvas, then drawn like sprites.
@@ -2106,9 +2088,9 @@ function skyOf(id) {
 }
 function paintPlanet(s) {
   const P = s.planet; if (!P) return null;
-  const S2 = 300, cv = document.createElement('canvas'); cv.width = cv.height = S2; const c = cv.getContext('2d'), im = c.createImageData(S2, S2), p = im.data, a = hexRgb(P.a), b = hexRgb(P.b), at = hexRgb(P.air), R = 122;
+  const S2 = 460, HF = 230, cv = document.createElement('canvas'); cv.width = cv.height = S2; const c = cv.getContext('2d'), im = c.createImageData(S2, S2), p = im.data, a = hexRgb(P.a), b = hexRgb(P.b), at = hexRgb(P.air), R = 187;
   for (let y = 0; y < S2; y++) for (let x = 0; x < S2; x++) {
-    const u = (x - 150) / R, v = (y - 150) / R, d = Math.hypot(u, v), i = (y * S2 + x) * 4;
+    const u = (x - HF) / R, v = (y - HF) / R, d = Math.hypot(u, v), i = (y * S2 + x) * 4;
     if (d > 1.22) continue;
     const l0 = (-u * 0.72 - v * 0.42);
     if (d > 1) { const k = Math.pow(1 - (d - 1) / 0.22, 3) * clamp(l0 + 0.35, 0, 1); p[i] = at[0]; p[i + 1] = at[1]; p[i + 2] = at[2]; p[i + 3] = 150 * k; continue; }
@@ -2122,14 +2104,15 @@ function paintPlanet(s) {
 }
 function drawSky(id, x, y, w, h, planet = true) {
   const s = SECTORS.find(q => q.id === id), sky = skyOf(id); ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(sky.cv, x, y, w, h);
-  if (planet && sky.planet) { const P = s.planet, z = P.size * w; ctx.drawImage(sky.planet, x + P.x * w - z / 2, y + P.y * h - z / 2, z, z); }
+  const ar = Math.min(400 / w, 300 / h), sw = w * ar, sh = h * ar; ctx.drawImage(sky.cv, (400 - sw) / 2, (300 - sh) / 2, sw, sh, x, y, w, h);
+  if (planet && sky.planet) { const P = s.planet, z = P.size * Math.min(1.5 * h, Math.max(w, h * 0.9)); ctx.drawImage(sky.planet, x + P.x * w - z / 2, y + P.y * h - z / 2, z, z); }
 }
 document.addEventListener('visibilitychange', () => {   // browsers may wipe hidden canvases: repaint on return
   if (document.hidden || !G) return;
   for (const k in skyCache) delete skyCache[k];
   for (const a of [G.ast, G.next, ...G.queue]) if (a) a.art = null;
 });
+
 
 // =====================================================================
 // Sectors: each one has its own sky and one rule that changes how you play
@@ -2198,13 +2181,22 @@ function banner(title, sub, col, life = 3.2) { G.banner = { title, sub, col, t: 
 // =====================================================================
 // The Titan: the last rock in every sector. Break its armour, dodge nothing, crack the core.
 // =====================================================================
+const TITANS = {   // every sector's Titan fights a little differently
+  rust: { name: 'Old Ironhide', tip: 'Break its armour, then hit the core' },
+  frost: { name: 'The Glacier', tip: 'Its armour freezes back: break all the plates quickly', regrow: 9 },
+  prism: { name: 'The Facet', tip: 'Every broken plate opens two weak spots', facets: 2 },
+  ember: { name: 'Cinderheart', tip: 'Twice the debris, and every shot charges Overdrive more', debris: 0.5, charge: 14 },
+  grave: { name: 'The Wreckheap', tip: 'Raiders come to its defence', raids: true },
+  giants: { name: 'Goliath', tip: 'Four shells instead of three', shells: 4 },
+};
+const titanKind = () => TITANS[sector().id] || TITANS.rust;
 const TITAN = { wait: 7, r: 200, secs: 420, shells: 3, plates: 5, bonus: 5 };
 function makeTitan() {
   const n = 20, hp = miningSpeed() * TITAN.secs * sectorTough();
   const a = {
     type: 'titan', size: 'L', rich: false, maxHp: hp, hp, r: TITAN.r, seed: (Math.random() * 1e6) | 0, yield: Math.round(TUNING.sizes.L.yield * HULLS[3].yieldMult * 0.8 * oreMult()), given: 0, chunk: 0,
     pts: Array.from({ length: n }, (_, k) => ({ a: (k / n) * 6.283 + rand(0, 0.12), r: rand(0.86, 1.04) })), craters: Array.from({ length: 7 }, () => ({ a: rand(0, 6.283), d: rand(0.1, 0.75), r: rand(0.09, 0.2) })), veins: [],
-    cracks: [], rot0: 0, rot: 0, flash: 0, wobble: 0, shell: 0, plateRot: 0, debrisT: 5,
+    cracks: [], rot0: 0, rot: 0, flash: 0, wobble: 0, shell: 0, shells: titanKind().shells || TITAN.shells, plateRot: 0, debrisT: 5,
   };
   a.plates = Array.from({ length: TITAN.plates }, (_, i) => ({ i, hp: 1, flash: 0 }));
   return a;
@@ -2217,39 +2209,42 @@ function hurtPlate(a, p, d) {
   if (p.hp > 0) return;
   const g = plateAng(a, p), s = astScale(a), x = AST.x + Math.cos(g) * s * 1.08, y = AST.y + Math.sin(g) * s * 1.08;
   for (let i = 0; i < 14; i++) { const an = g + rand(-0.7, 0.7), sp = rand(120, 420); spawnParticle({ x, y, vx: Math.cos(an) * sp, vy: Math.sin(an) * sp, life: rand(0.6, 1.2), kind: 'frag', pts: platePoly(rand(5, 13)), fill: '#5c6272', hot: true, drag: 0.9, spin: rand(-6, 6) }); }
+  p.down = 0; for (let i = 0; i < (titanKind().facets || 0); i++) spawnWeak(a);
   addShake(8); sfx.plate(); popup(x, y, 'ARMOUR BROKEN', '#dfe6f5', 16, 0.9);
   if (!platesUp(a).length) { popup(AST.x, AST.y - 40, 'CORE EXPOSED!', sector().glow, 30, 1.6); G.weakTimer = 0.2; }
 }
 function damageTitan(amount) {
   const a = G.ast, up = platesUp(a);
   if (up.length) { hurtPlate(a, up[0], amount / (a.maxHp * 0.022)); amount *= 0.3; }   // armour soaks most of it
-  const floor = a.maxHp * (TITAN.shells - 1 - a.shell) / TITAN.shells;
+  const floor = a.maxHp * (a.shells - 1 - a.shell) / a.shells;
   a.hp = Math.max(floor, a.hp - amount);
   if (a.hp > floor) return;
-  if (a.shell < TITAN.shells - 1) {   // a shell gives way: bigger hazards, fresh armour
+  if (a.shell < a.shells - 1) {   // a shell gives way: bigger hazards, fresh armour
     a.shell++; a.plates.forEach(p => { p.hp = 1; }); a.flash = 1; G.weak = [];
     for (let i = 0; i < 4; i++) a.cracks.push(makeCrack());
     materialBurst('metallic', AST.x, AST.y, null, 3); addShake(16); G.hitstop = 0.18; sfx.shell();
-    banner(a.shell === 1 ? 'Shell broken' : 'Last shell!', 'Fresh armour is sliding into place', sector().glow, 2.2);
+    if (titanKind().raids && !G.raid) startRaid();
+    banner(a.shell < a.shells - 1 ? 'Shell broken' : 'Last shell!', 'Fresh armour is sliding into place', sector().glow, 2.2);
     for (const k of ['iron', 'ice', 'copper', 'crystal']) addRes(k, Math.round(a.yield * 0.5), AST.x + rand(-80, 80), AST.y + rand(-80, 80));
   } else titanDeath(a);
 }
 function titanDeath(a) {
-  a.hp = 0; S.run.titanDone = true; S.meta.titans = (S.meta.titans || 0) + 1;
+  a.hp = 0; S.run.titanDone = true; S.meta.titans = (S.meta.titans || 0) + 1; const newPaint = !S.meta.cracked[sector().id]; S.meta.cracked[sector().id] = (S.meta.cracked[sector().id] || 0) + 1; if (newPaint) G.toasts.push({ t: 0, title: `New paint: ${(PAINTS.find(p => p.from === sector().id) || PAINTS[0]).name}`, sub: 'Fit it in the Hangar (pause menu)', col: '#7fe0ff' });
   if (S.run.locked) { S.run.locked.titan = TITAN.bonus; S.run.locked.total += TITAN.bonus; }
   for (const k of ['iron', 'ice', 'copper', 'crystal']) addRes(k, a.yield, AST.x + rand(-60, 60), AST.y + rand(-60, 60));
   shatterFragments(a);
   for (const t of ['metallic', 'crystalline', 'treasure', 'icy']) materialBurst(t, AST.x + rand(-60, 60), AST.y + rand(-60, 60), null, 3);
   G.blast = { t: 0, big: true }; G.whiteout = 1; addShake(26); G.hitstop = 0.35; sfx.titanDie();
-  banner('TITAN CRACKED', 'The way to the next sector is open', '#ffd75e', 5);
+  banner(`${titanKind().name.toUpperCase()} CRACKED`, 'The way to the next sector is open', '#ffd75e', 5);
   S.mined++; G.debris = []; nextStops(); save(); startTravel();
 }
 function updateTitan(a, dt) {
   a.plateRot += dt * (0.22 + 0.1 * a.shell);
-  for (const p of a.plates) p.flash = Math.max(0, p.flash - dt * 6);
+  const T = titanKind();
+  for (const p of a.plates) { p.flash = Math.max(0, p.flash - dt * 6); if (T.regrow && p.hp <= 0 && platesUp(a).length && (p.down = (p.down || 0) + dt) > T.regrow) { p.hp = 1; p.flash = 1; sfx.plate(); } }
   a.debrisT -= dt;
   if (a.debrisT <= 0) {
-    a.debrisT = rand(2.4, 3.6) - 0.5 * a.shell;
+    a.debrisT = (rand(2.4, 3.6) - 0.4 * a.shell) * (T.debris || 1);
     const g = rand(0.5, 2.6), s = astScale(a), x = AST.x + Math.cos(g) * s, y = AST.y + Math.sin(g) * s, tx = SHIP.x + rand(-170, 170), ty = SHIP.y - 20, tt = 2.8;
     G.debris.push({ x, y, vx: (tx - x) / tt, vy: (ty - y) / tt, t: 0, tt, r: rand(17, 25), pts: rockPoly(22), rot: 0, sp: rand(-3, 3) });
   }
@@ -2267,8 +2262,8 @@ function updateDebris(dt) {
 }
 function shootDebris(d) {
   d.dead = true; fireShot(d.x, d.y); materialBurst('metallic', d.x, d.y, null, 0.8);
-  G.heat = Math.min(TUNING.heat.max, G.heat + 8); addRes(treasureRes(), Math.max(1, Math.round(G.ast ? G.ast.yield * 0.05 : 5)), d.x, d.y);
-  popup(d.x, d.y - 16, '+8% charge', '#7fe0ff', 15, 0.8); sfx.shot(); sfx.boom();
+  G.heat = Math.min(TUNING.heat.max, G.heat + (titanKind().charge || 8)); addRes(treasureRes(), Math.max(1, Math.round(G.ast ? G.ast.yield * 0.05 : 5)), d.x, d.y);
+  popup(d.x, d.y - 16, `+${titanKind().charge || 8}% charge`, '#7fe0ff', 15, 0.8); sfx.shot(); sfx.boom();
 }
 function drawPlates(a) {
   const s = astScale(a) * 1.09;
@@ -2308,7 +2303,7 @@ function maybeRaid() {   // counted in rocks, so it never interrupts the first m
 }
 function startRaid() {
   const n = 3 + hullTier() + Math.min(2, Math.floor(S.meta.sector / 3));
-  G.raid = { t: 0, n, shot: 2, ships: Array.from({ length: n }, (_, i) => { const big = hullTier() >= 2 && i === 0, side = i % 2 ? 1 : -1; return { big, hp: big ? 4 : 1, max: big ? 4 : 1, x: AST.x + side * 700, y: rand(180, 520), ph: rand(0, 6.283), side, delay: i * 0.5, ang: 0, flash: 0 }; }) };
+  G.raid = { t: 0, n, shot: 2, ships: Array.from({ length: n }, (_, i) => { const big = hullTier() >= 2 && i === 0, side = i % 2 ? 1 : -1; return { big, hp: big ? 4 : 1, max: big ? 4 : 1, x: AST.x + side * 700, y: AST.y + rand(-140, 200), ph: rand(0, 6.283), side, delay: i * 0.5, ang: 0, flash: 0 }; }) };
   banner('RAIDERS INBOUND', 'Click them to open fire before they reach your hold', '#ff7a6a', 2.6); sfx.alarm();
 }
 function fireShot(x, y) {
@@ -2331,7 +2326,7 @@ function updateRaid(dt) {
   R.ships.forEach((r, i) => {
     if (r.dead || (r.delay -= dt) > 0) return;
     r.flash = Math.max(0, r.flash - dt * 6);
-    const u = R.t * (r.big ? 0.55 : 0.95) + r.ph, tx = leaving ? AST.x + r.side * 900 : 450 + Math.cos(u) * (195 + 22 * (i % 3)), ty = leaving ? -250 : 420 + Math.sin(u * 1.7) * 190;
+    const u = R.t * (r.big ? 0.55 : 0.95) + r.ph, tx = leaving ? AST.x + r.side * 900 : AST.x + 10 + Math.cos(u) * (195 + 22 * (i % 3)), ty = leaving ? -250 : AST.y + 100 + Math.sin(u * 1.7) * 190;
     const ox = r.x, oy = r.y; r.x += (tx - r.x) * Math.min(1, dt * 1.5); r.y += (ty - r.y) * Math.min(1, dt * 1.5);
     const an = Math.atan2(r.y - oy, r.x - ox); let da = an - r.ang; da = Math.atan2(Math.sin(da), Math.cos(da)); r.ang += da * Math.min(1, dt * 7);
     if (leaving && !r.stole) {   // got away with a little of whatever you have most of
@@ -2376,6 +2371,7 @@ function clickTargets(wp) {
   return false;
 }
 
+
 // =====================================================================
 // Soundtrack: written live by the game. Slow chords and a sparse melody in each sector's own key;
 // drums and bass come in for raids and Titans, and a pulse builds with your combo.
@@ -2418,24 +2414,89 @@ const Music = {
   },
 };
 
+
+// =====================================================================
+// Rock traits, choosing the next rock, medals and the hangar
+// =====================================================================
+const TRAITS = {
+  volatile: { name: 'VOLATILE', col: '#ff7a5a', tip: 'Pop 4 weak spots to blow it wide open for +50% ore' },
+  geode:    { name: 'GEODE', col: '#ff9ae6', tip: 'Cut halfway in for a burst of gems' },
+  drifter:  { name: 'DRIFTER', col: '#9dff7a', tip: 'Its weak spots move, but pay double' },
+};
+const rollTrait = (i, type) => (i >= 10 && type !== 'treasure' && Math.random() < 0.24 ? Object.keys(TRAITS)[Math.floor(Math.random() * 3)] : null);
+function traitHit(a, x, y) {   // called for every weak spot popped
+  if (a.trait === 'volatile' && !a.blown) {
+    a.pops = (a.pops || 0) + 1;
+    if (a.pops < 4) { popup(x, y - 44, `${a.pops} / 4`, TRAITS.volatile.col, 18, 0.9); return false; }
+    a.blown = true; a.yield = Math.round(a.yield * 1.5); G.blast = { t: 0 }; G.whiteout = 0.4; addShake(16); G.hitstop = 0.15; sfx.blast(); sfx.boom(); popup(AST.x, AST.y - 70, 'DETONATED! +50%', TRAITS.volatile.col, 32, 1.6);
+    S.meta.stats.blown = (S.meta.stats.blown || 0) + 1; damage(a.hp + 1); return true;
+  }
+  if (a.rush > 0) { const k = hullTier() >= 1 || S.seenCrystal ? 'crystal' : treasureRes(); addRes(k, Math.max(1, Math.round(a.yield * 0.06)), x, y); }
+  return false;
+}
+function updateTrait(a, dt) {
+  if (a.trait === 'drifter') for (const w of G.weak) { const c = Math.cos(dt * 1.25), s = Math.sin(dt * 1.25), x = w.ox * c - w.oy * s; w.oy = w.ox * s + w.oy * c; w.ox = x; }
+  if (a.trait === 'geode' && !a.opened && a.hp < a.maxHp * 0.5) { a.opened = true; a.rush = 5; G.rushT = 0; popup(AST.x, AST.y - 60, 'GEODE OPEN!', TRAITS.geode.col, 32, 1.6); materialBurst('crystalline', AST.x, AST.y, null, 2.5); addShake(8); sfx.relic(); S.meta.stats.geodes = (S.meta.stats.geodes || 0) + 1; }
+  if (a.rush > 0) { a.rush -= dt; if ((G.rushT -= dt) <= 0) { G.rushT = 0.42; spawnWeak(a); } }
+}
+function pickRock(i) {   // take a later rock first; one that has been passed over twice drifts away
+  if (i <= 0 || i >= G.queue.length) return;
+  const a = G.queue.splice(i, 1)[0]; for (const q of G.queue) q.skip = (q.skip || 0) + 1;
+  G.queue = [a, ...G.queue.filter(q => q.skip < 2 || q.type === 'treasure')]; fillQueue(); sfx.arrive();
+}
+function buyNext() { const g = G.avail.find(it => !it.locked); if (g && !G.jumpConfirm) buy(g); }
+
+const stat = k => S.meta.stats[k] || 0;
+const MEDALS = [
+  { id: 'first', name: 'First Cut', desc: 'Mine 10 rocks', prog: () => [stat('rocks'), 10] },
+  { id: 'r250', name: 'Rock Hound', desc: 'Mine 250 rocks', prog: () => [stat('rocks'), 250] },
+  { id: 'r1500', name: 'Belt Eater', desc: 'Mine 1,500 rocks', prog: () => [stat('rocks'), 1500] },
+  { id: 'c10', name: 'In the Zone', desc: 'Reach a x10 combo', prog: () => [stat('combo'), 10] },
+  { id: 'c30', name: 'Untouchable', desc: 'Reach a x30 combo', prog: () => [stat('combo'), 30] },
+  { id: 'c75', name: 'Metronome', desc: 'Reach a x75 combo', prog: () => [stat('combo'), 75] },
+  { id: 'w1000', name: 'Sharp Eyes', desc: 'Pop 1,000 weak spots', prog: () => [stat('weak'), 1000] },
+  { id: 'blow', name: 'Demolition Crew', desc: 'Detonate 15 volatile rocks', prog: () => [stat('blown'), 15] },
+  { id: 'geo', name: 'Gemcutter', desc: 'Open 15 geodes', prog: () => [stat('geodes'), 15] },
+  { id: 'tre', name: 'Lucky Strike', desc: 'Crack 20 treasures', prog: () => [stat('treasure'), 20] },
+  { id: 'raid', name: 'Point Defence', desc: 'Shoot down 50 raiders', prog: () => [S.meta.raiders || 0, 50] },
+  { id: 'raid2', name: 'Pirate Hunter', desc: 'Shoot down 400 raiders', prog: () => [S.meta.raiders || 0, 400] },
+  { id: 'od', name: 'Trigger Happy', desc: 'Fire Overdrive 100 times', prog: () => [stat('blasts'), 100] },
+  { id: 'col', name: 'Capital Ship', desc: 'Launch the Colossus', prog: () => [hullTier() >= 3 || S.meta.jumps > 0 ? 1 : 0, 1] },
+  { id: 't1', name: 'Giant Killer', desc: 'Crack a Titan', prog: () => [S.meta.titans || 0, 1] },
+  { id: 't6', name: 'Titan Slayer', desc: 'Crack all 6 Titans', prog: () => [Object.keys(S.meta.cracked).length, 6] },
+  { id: 'fast', name: 'Express Delivery', desc: 'Get the Colossus in under 15 min', prog: () => [S.run.hullAt[3] && !S.run.legacy && S.run.hullAt[3] < 900 ? 1 : 0, 1] },
+  { id: 'rel', name: 'Collector', desc: 'Hold 6 relics in one run', prog: () => [S.run.relics.length, 6] },
+  { id: 'perk', name: 'Guild Royalty', desc: 'Buy every perk', prog: () => [PERKS.reduce((n, p) => n + perk(p.id), 0), PERKS.reduce((n, p) => n + p.max, 0)] },
+  { id: 'j10', name: 'Deep Space', desc: 'Make 10 Sector Jumps', prog: () => [S.meta.jumps, 10] },
+];
+function checkMedals() {
+  for (const m of MEDALS) { if (S.meta.medals.includes(m.id)) continue; const [v, n] = m.prog(); if (v < n) continue; S.meta.medals.push(m.id); S.meta.charters++; S.meta.totalCharters = (S.meta.totalCharters || 0) + 1; G.toasts.push({ t: 0, title: `Medal: ${m.name}`, sub: `${m.desc}  ·  +1 charter`, col: '#ffd75e' }); sfx.relic(); save(); }
+}
+function drawToasts() {
+  const q = G.toasts[0]; if (!q) return; if (!G.paused) q.t += 1 / 60; if (q.t > 3.6) { G.toasts.shift(); return; }
+  const k = L.s, e = easeOut(clamp(q.t / 0.3, 0, 1)) * easeOut(clamp((3.6 - q.t) / 0.3, 0, 1)); font(16, 800); const w = Math.max(ctx.measureText(q.title).width, 250) + 70;
+  withT(TUNING.PLAY_W / 2 - w * k / 2, L.PH - L.foot - (20 + 100 * e) * k, k, () => { ctx.globalAlpha = e; rr(0, 0, w, 54, 12); ctx.fillStyle = 'rgba(16,18,32,0.97)'; ctx.fill(); ctx.strokeStyle = q.col; ctx.lineWidth = 1.5; ctx.stroke(); medalIcon(28, 27, 15, true); text(q.title, 54, 24, { size: 16, weight: 800, color: q.col }); text(q.sub, 54, 42, { size: 12 }); ctx.globalAlpha = 1; });
+}
+function medalIcon(x, y, r, on) { ctx.beginPath(); for (let i = 0; i < 12; i++) { const a = i / 12 * 6.283, q = i % 2 ? r * 0.82 : r; ctx.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); } ctx.closePath(); const g = ctx.createLinearGradient(x - r, y - r, x + r, y + r); g.addColorStop(0, on ? '#fff0b0' : '#4a5064'); g.addColorStop(1, on ? '#c88a20' : '#2a2e3c'); ctx.fillStyle = g; ctx.fill(); ctx.fillStyle = on ? '#6a4408' : '#5a6074'; ctx.beginPath(); ctx.moveTo(x, y - r * 0.5); ctx.lineTo(x + r * 0.45, y); ctx.lineTo(x, y + r * 0.5); ctx.lineTo(x - r * 0.45, y); ctx.closePath(); ctx.fill(); }
+function drawHangar() {
+  const slim = L.portrait, w = slim ? 480 : 1000, h = slim ? 1000 : 800;
+  modal(w, h, 'rgba(5,6,12,0.95)', () => {
+    text('Hangar', 20, 46, { size: 32, weight: 900 }); button(w - 130, 14, 118, 42, { label: 'Close  [Esc]', active: true, on: () => { G.hangar = false; } });
+    const cur = S.settings.paint || 'guild', t = hullTier(), sh = slim ? 190 : 230;
+    ctx.save(); rr(12, 72, w - 24, sh, 14); ctx.clip(); drawSky(sector().id, 12, 72, w - 24, sh, false); ctx.translate(w / 2 + (t === 3 ? 60 : t === 2 ? -14 : 0) * (slim ? 0.72 : 1.35), 72 + sh / 2 + 6); const z = [1.35, 1.25, 1.35, 1.35][t] * (slim ? (t > 1 ? 0.55 : 0.95) : 1); ctx.scale(z, z); ShipArt.draw(ctx, t, G.tryPaint || cur); ctx.restore();
+    const n = PAINTS.length, cols = slim ? 4 : n, pw = (w - 24 - (cols - 1) * 8) / cols, y0 = 72 + sh + 12; G.tryPaint = null;
+    PAINTS.forEach((p, i) => { const open = !p.from || S.meta.cracked[p.from], x = 12 + (i % cols) * (pw + 8), y = y0 + Math.floor(i / cols) * 84, on = cur === p.id, hov = pointIn(G.mouse, x, y, pw, 76); if (hov) G.tryPaint = p.id; rr(x, y, pw, 76, 10); ctx.fillStyle = hov ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.05)'; ctx.fill(); ctx.strokeStyle = on ? CHARTER : 'rgba(255,255,255,0.18)'; ctx.lineWidth = on ? 2.5 : 1; ctx.stroke(); ctx.globalAlpha = open ? 1 : 0.45; ['A', 'B', 'C'].forEach((c, k) => { ctx.fillStyle = p[c]; ctx.fillRect(x + 10 + k * (pw - 20) / 3, y + 10, (pw - 20) / 3, 24); }); ctx.globalAlpha = 1; text(p.name, x + 10, y + 51, { size: 12, weight: 700 }); text(on ? 'Fitted' : open ? 'Click to fit' : slim ? 'Locked' : `Crack ${TITANS[p.from].name}`, x + 10, y + 67, { size: 11, color: on ? CHARTER : open ? '#8ff0b0' : 'rgba(255,215,94,0.85)' }); G.buttons.push({ x, y, w: pw, h: 76, on: () => { if (!open) return sfx.deny(); S.settings.paint = p.id; sfx.buy(); save(); } }); });
+    const y1 = y0 + Math.ceil(n / cols) * 84 + 22, mc = slim ? 2 : 4, mw = (w - 24 - (mc - 1) * 8) / mc, mh = slim ? 46 : 60; text(`Medals  ${S.meta.medals.length} / ${MEDALS.length}`, 14, y1, { size: 18, weight: 800, color: '#ffd75e' }); if (!slim) text('Each one pays 1 Guild Charter', w - 14, y1, { size: 12, align: 'right', color: 'rgba(232,236,246,0.7)' });
+    MEDALS.forEach((m, i) => { const x = 12 + (i % mc) * (mw + 8), y = y1 + 12 + Math.floor(i / mc) * (mh + 6), on = S.meta.medals.includes(m.id), [v, q] = m.prog(); rr(x, y, mw, mh, 9); ctx.fillStyle = on ? 'rgba(255,215,94,0.12)' : 'rgba(255,255,255,0.04)'; ctx.fill(); medalIcon(x + 24, y + mh / 2, 14, on); text(m.name, x + 46, y + (slim ? 18 : 22), { size: 14, weight: 700, color: on ? '#ffd75e' : '#e8ecf6' }); text(on || q === 1 ? m.desc : `${m.desc} (${fmt(Math.min(v, q))})`, x + 46, y + (slim ? 35 : 41), { size: 11, color: 'rgba(232,236,246,0.75)' }); });
+  });
+}
+
 // =====================================================================
 // Screens and HUD pieces for the systems above
 // =====================================================================
 const fmt = n => { n = Math.max(0, Math.floor(n)); return n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : String(n); };
 function outlined(str, x, y, o) { font(o.size || 14, o.weight || 700); ctx.textAlign = o.align || 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round'; ctx.lineWidth = o.lw || 4; ctx.strokeStyle = 'rgba(4,5,12,0.75)'; ctx.strokeText(str, x, y); ctx.fillStyle = o.color; ctx.fillText(str, x, y); }
 
-function renderBackground() {
-  const drift = Math.sin(G.time * 0.03) * 14, rush = clamp((G.starSpeed - 60) / 840, 0, 1);
-  drawSky(sector().id, -30 + drift, -24, TUNING.W + 60, TUNING.H + 48);
-  if (rush > 0) { ctx.fillStyle = `rgba(6,8,18,${rush * 0.35})`; ctx.fillRect(0, 0, TUNING.W, TUNING.H); }
-  const streak = Math.max(0, G.starSpeed - 60) * 0.05;
-  for (const st of G.stars) {
-    ctx.globalAlpha = 0.25 + st.z * 0.75;
-    if (streak > 1) { ctx.strokeStyle = '#cfe3ff'; ctx.lineWidth = st.z * 2.2; ctx.beginPath(); ctx.moveTo(st.x, st.y); ctx.lineTo(st.x, st.y - streak * st.z); ctx.stroke(); }
-    else { ctx.fillStyle = st.z > 0.85 ? sector().glow : '#dfe8ff'; const z = st.z * 2.1; ctx.fillRect(st.x, st.y, z, z); }
-  }
-  ctx.globalAlpha = 1;
-}
 function drawAsteroid(a, x, y) {
   const s = astScale(a) * (1 + a.wobble * 0.04), art = rockArt(a), k = s / a.r * art.k, T = TYPES[a.type];
   a.rot = Math.sin(G.time * 0.45 + a.seed) * 0.09;
@@ -2456,28 +2517,6 @@ function drawAsteroid(a, x, y) {
   if (a.rich || a.type === 'treasure') for (let i = 0; i < (a.type === 'treasure' ? 9 : 5); i++) { const g = i * 2.4 + a.seed, d = s * (0.3 + 0.13 * (i % 5)), tw = Math.max(0, Math.sin(G.time * 3 + i * 2)) * 8; ctx.fillStyle = '#fff3b0'; ctx.fillRect(Math.cos(g) * d - tw, Math.sin(g) * d - 0.8, tw * 2, 1.6); ctx.fillRect(Math.cos(g) * d - 0.8, Math.sin(g) * d - tw, 1.6, tw * 2); }
   ctx.restore();
 }
-function renderTitle() {
-  renderBackground(); const t = G.time, cx = TUNING.W / 2;
-  G.titleRock = G.titleRock || { type: 'crystalline', size: 'L', r: 150, seed: 4242, hp: 1, maxHp: 1, cracks: [], flash: 0, wobble: 0, craters: [{ a: 1, d: 0.4, r: 0.2 }], pts: Array.from({ length: 13 }, (_, k) => ({ a: k / 13 * 6.283, r: 0.88 + 0.16 * Noise.hash(k, 2, 5) })) };
-  const rx = 905, ry = 345 + Math.sin(t * 0.7) * 6, sx = 452, sy = 735 + Math.sin(t * 0.9) * 6, k = 1.25;
-  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
-  [[-100, -62], [-40, -62], [20 - 60, -62], [60, -40], [105, -40], [150, -40]].forEach(([gx, gy], i) => { const x0 = sx + gx * k, y0 = sy + gy * k - 14, x1 = rx - 105 + i * 13, y1 = ry + 70 + 12 * Math.sin(t * 1.3 + i), p = 0.55 + 0.45 * Math.sin(t * 5 + i); ctx.strokeStyle = `rgba(92,225,255,${0.08 + 0.12 * p})`; ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.strokeStyle = `rgba(225,250,255,${0.35 + 0.4 * p})`; ctx.lineWidth = 1.8; ctx.stroke(); });
-  ctx.restore(); drawAsteroid(G.titleRock, rx, ry);
-  ctx.save(); ctx.translate(sx, sy); ctx.scale(k, k); ShipArt.draw(ctx, 3); ctx.restore();
-  const v = ctx.createRadialGradient(150, 290, 60, 150, 290, 560); v.addColorStop(0, 'rgba(5,6,14,0.72)'); v.addColorStop(1, 'rgba(5,6,14,0)'); ctx.fillStyle = v; ctx.fillRect(0, 0, 760, 860);
-  text('ASTEROID', 72, 226, { size: 92, weight: 900, color: '#f4f6ff' }); text('MINER', 72, 312, { size: 92, weight: 900, color: '#ffcf7a' });
-  text('Crack rocks. Outgrow your ship. Break the Titan.', 76, 360, { size: 20, color: '#d5dcf0' });
-  const lab = hadSave ? 'Continue' : 'Start mining', hov = pointIn(G.mouse, 72, 396, 268, 62);
-  rr(72, 396, 268, 62, 12); ctx.fillStyle = hov ? '#ffe0a0' : '#ffcf7a'; ctx.fill(); text(lab, 206, 435, { size: 22, weight: 800, align: 'center', color: '#1a1204' });
-  if (hadSave) text(`Sector ${S.meta.sector}: ${sector().name} · ${HULLS[hullTier()].name} · ${S.mined} rocks this run`, 76, 488, { size: 16, color: 'rgba(232,236,246,0.8)' });
-  text('Click weak spots · 1-4 swap tools · Space fires Overdrive · P pause · M mute', 76, hadSave ? 516 : 492, { size: 14, color: 'rgba(232,236,246,0.65)' });
-  if (window.innerHeight > window.innerWidth || window.innerWidth < 760) {
-    const z = Math.min(2.4, Math.max(1, 0.55 / view.scale));
-    rr(cx - 560, 540, 1120, 60 + 72 * z, 16); ctx.fillStyle = 'rgba(14,17,34,0.95)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,215,94,0.7)'; ctx.lineWidth = 2; ctx.stroke();
-    text(window.innerHeight > window.innerWidth ? 'Turn your phone sideways' : 'Best on a bigger screen', cx, 570 + 24 * z, { size: Math.round(20 * z), weight: 800, align: 'center', color: '#ffe9a8' });
-    text('Tap to play · drag the upgrade list to scroll', cx, 580 + 56 * z, { size: Math.round(14 * z), align: 'center', color: 'rgba(232,236,246,0.85)' });
-  }
-}
 function drawCombo() {
   if (G.combo < 2) return;
   const x = 716, y = 178, k = clamp(G.comboT / comboTime(), 0, 1), hot = G.combo >= 8, c = hot ? '#ff8a5a' : '#ffe27a', pop = 1 + 0.25 * clamp(1 - (comboTime() - G.comboT) * 5, 0, 1);
@@ -2486,16 +2525,15 @@ function drawCombo() {
   rr(x, y + 48, 130, 6, 3); ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fill(); rr(x, y + 48, Math.max(6, 130 * k), 6, 3); ctx.fillStyle = c; ctx.fill();
 }
 function drawBanner() {
-  const b = G.banner; if (!b) return;
-  const a = Math.min(1, b.t / 0.25) * Math.min(1, (b.life - b.t) / 0.5), y = 548; if (a <= 0) return;
-  ctx.save(); ctx.globalAlpha = a; const g = ctx.createLinearGradient(60, 0, 820, 0); g.addColorStop(0, 'rgba(4,5,12,0)'); g.addColorStop(0.25, 'rgba(4,5,12,0.85)'); g.addColorStop(0.75, 'rgba(4,5,12,0.85)'); g.addColorStop(1, 'rgba(4,5,12,0)'); ctx.fillStyle = g; ctx.fillRect(60, y - 42, 760, 76);
-  text(b.title, 440, y, { size: 32, weight: 900, align: 'center', color: b.col }); text(b.sub, 440, y + 24, { size: 16, align: 'center', color: '#e8ecf6' }); ctx.restore();
+  const b = G.banner; if (!b) return; const a = Math.min(1, b.t / 0.25) * Math.min(1, (b.life - b.t) / 0.5); if (a <= 0) return;
+  const PW = TUNING.PLAY_W; font(16); const k = Math.min(L.s, (PW - 30) / Math.max(ctx.measureText(b.sub).width, 420));
+  withT(PW / 2 - 440 * k, AST.y + 228 - 40 * k, k, () => { ctx.globalAlpha = a; const g = ctx.createLinearGradient(60, 0, 820, 0); g.addColorStop(0, 'rgba(4,5,12,0)'); g.addColorStop(0.25, 'rgba(4,5,12,0.88)'); g.addColorStop(0.75, 'rgba(4,5,12,0.88)'); g.addColorStop(1, 'rgba(4,5,12,0)'); ctx.fillStyle = g; ctx.fillRect(60, 0, 760, 76); text(b.title, 440, 40, { size: 32, weight: 900, align: 'center', color: b.col }); text(b.sub, 440, 63, { size: 16, align: 'center' }); });
 }
 function drawBossBar(a) {
-  const x = 100, y = 64, w = 680; rr(x, y, w, 56, 10); ctx.fillStyle = 'rgba(8,9,18,0.88)'; ctx.fill(); ctx.strokeStyle = sector().glow; ctx.lineWidth = 2; ctx.stroke();
-  text('TITAN', x + 16, y + 23, { size: 16, weight: 900, color: sector().glow });
-  text(platesUp(a).length ? `Break the armour: ${platesUp(a).length} plate${platesUp(a).length > 1 ? 's' : ''} left (click them)` : 'Core exposed: hit the weak spots!', x + w - 16, y + 23, { size: 14, weight: 700, align: 'right', color: platesUp(a).length ? '#e8ecf6' : '#ffe27a' });
-  const n = TITAN.shells, sw = (w - 32 - (n - 1) * 6) / n;
+  const x = 0, y = 0, w = 600; rr(x, y, w, 56, 10); ctx.fillStyle = 'rgba(8,9,18,0.88)'; ctx.fill(); ctx.strokeStyle = sector().glow; ctx.lineWidth = 2; ctx.stroke();
+  text(titanKind().name.toUpperCase(), x + 16, y + 23, { size: 16, weight: 900, color: sector().glow });
+  text(platesUp(a).length ? `Click the armour: ${platesUp(a).length} left` : 'Core exposed: hit it!', x + w - 16, y + 23, { size: 14, weight: 700, align: 'right', color: platesUp(a).length ? '#e8ecf6' : '#ffe27a' });
+  const n = a.shells, sw = (w - 32 - (n - 1) * 6) / n;
   for (let i = 0; i < n; i++) { const f = clamp(a.hp / a.maxHp * n - i, 0, 1); rr(x + 16 + i * (sw + 6), y + 34, sw, 11, 5); ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fill(); if (f > 0.01) { rr(x + 16 + i * (sw + 6), y + 34, Math.max(10, sw * f), 11, 5); ctx.fillStyle = sector().glow; ctx.fill(); } }
 }
 function drawRelics() {
@@ -2504,72 +2542,21 @@ function drawRelics() {
   rs.forEach((id, i) => { const r = RELICS.find(q => q.id === id), x = 16 + i * 33, y = y0; rr(x, y, 29, 29, 7); ctx.fillStyle = 'rgba(10,12,24,0.8)'; ctx.fill(); ctx.strokeStyle = r.col; ctx.globalAlpha = 0.7; ctx.lineWidth = 1; ctx.stroke(); ctx.globalAlpha = 1; relicIcon(r, x + 14.5, y + 14.5, 19); if (pointIn(G.mouse, x, y, 29, 29)) tip = [r, x, y]; });
   if (tip) { const [r, , y] = tip; font(14); const w = ctx.measureText(r.desc).width + 28; rr(16, y - 72, w, 50, 8); ctx.fillStyle = 'rgba(10,12,24,0.97)'; ctx.fill(); ctx.strokeStyle = r.col; ctx.lineWidth = 1; ctx.stroke(); text(r.name, 30, y - 52, { size: 14, weight: 700, color: r.col }); text(r.desc, 30, y - 32, { size: 14 }); }
 }
-function drawRelicPick() {
-  G.buttons = []; const P = G.relicPick; P.t += 1 / 60; ctx.fillStyle = `rgba(5,6,12,${0.8 * Math.min(1, P.t * 5)})`; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
-  const n = P.ids.length, w = 270, gap = 26, x0 = (TUNING.W - n * w - (n - 1) * gap) / 2;
-  text('Choose a relic', TUNING.W / 2, 236, { size: 40, weight: 900, align: 'center', color: '#ffd75e' }); text('It works for the rest of this run.', TUNING.W / 2, 270, { size: 16, align: 'center', color: 'rgba(232,236,246,0.8)' });
-  P.ids.forEach((id, i) => {
-    const r = RELICS.find(q => q.id === id), e = easeOut(clamp(P.t * 4 - i * 0.35, 0, 1)), x = x0 + i * (w + gap), hov = pointIn(G.mouse, x, 310, w, 300), y = 310 + (1 - e) * 60 - (hov ? 8 : 0);
-    ctx.globalAlpha = e; rr(x, y, w, 300, 16); ctx.fillStyle = hov ? '#1d2338' : '#131728'; ctx.fill(); ctx.strokeStyle = r.col; ctx.lineWidth = hov ? 3 : 1.5; ctx.stroke();
-    relicIcon(r, x + w / 2, y + 82, 78); text(r.name, x + w / 2, y + 162, { size: 20, weight: 800, align: 'center', color: r.col }); wrapText(r.desc, x + w / 2, y + 194, w - 44, 21, { size: 16, align: 'center' }); text(`Press ${i + 1}`, x + w / 2, y + 278, { size: 12, align: 'center', color: 'rgba(232,236,246,0.65)' }); ctx.globalAlpha = 1;
-    if (P.t > 0.45) G.buttons.push({ x, y: 300, w, h: 310, on: () => takeRelic(id) });
-  });
-}
-function drawPause() {
-  G.buttons = []; ctx.fillStyle = 'rgba(5,6,12,0.86)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
-  const x = 250, w = 320, x2 = 640, m = S.meta;
-  text('Paused', x, 178, { size: 44, weight: 900 });
-  button(x, 204, w, 52, { label: 'Resume  [P]', size: 16, active: true, on: () => { G.paused = false; } });
-  const slider = (label, key, y) => { text(label, x, y, { size: 14, weight: 600 }); const v = S.settings[key], n = 5; for (let i = 0; i <= n; i++) { const on = i > 0 && v >= i / n - 0.01, bx = x + 86 + i * 39; if (!i) { button(bx, y - 24, 34, 34, { label: 'Off', size: 12, active: v === 0, on: () => { S.settings[key] = 0; save(); } }); continue; } rr(bx, y - 24, 34, 34, 7); ctx.fillStyle = on ? CHARTER : 'rgba(255,255,255,0.1)'; ctx.fill(); G.buttons.push({ x: bx, y: y - 24, w: 34, h: 34, on: () => { S.settings[key] = i / n; S.settings.sound = true; SFX.level(); sfx.weak(1); save(); } }); } };
-  slider('Music', 'music', 316); slider('Effects', 'fx', 366);
-  const tog = (label, key, y) => button(x, y, w, 40, { label: `${label}: ${S.settings[key] ? 'On' : 'Off'}`, on: () => { S.settings[key] = !S.settings[key]; save(); } });
-  tog('All sound [M]', 'sound', 400); tog('Screen shake', 'shake', 448); tog('Bright flashes', 'flash', 496);
-  button(x, 544, w, 40, { label: 'Replay tutorial', on: () => { startTutorial(true); } });
-  button(x, 640, w, 40, { label: G.resetArm > 0 ? 'Click again to erase everything' : 'Reset save…', border: '#ff7a6a', on: () => { if (G.resetArm > 0) { resetGame(); G.paused = false; } else G.resetArm = 3; } });
-  text('Deletes all progress. Cannot be undone.', x, 702, { size: 12, color: 'rgba(255,154,140,0.9)' });
-  text('This run', x2, 224, { size: 20, weight: 800, color: sector().glow }); wrapText(`${sector().name}: ${sector().rule}`, x2, 250, 320, 20, { size: 14, color: 'rgba(232,236,246,0.8)' });
-  const row = (k, v, y) => { text(k, x2, y, { size: 16, color: 'rgba(232,236,246,0.75)' }); text(v, x2 + 320, y, { size: 16, weight: 700, align: 'right' }); };
-  row('Time', fmtTime(S.run.time), 312); row('Asteroids mined', fmt(S.mined), 338); row('Best combo', `x${S.run.bestCombo}`, 364); row('Raiders shot down', fmt(S.run.raiders), 390); row('Relics', fmt(S.run.relics.length), 416);
-  text('Career', x2, 474, { size: 20, weight: 800, color: CHARTER });
-  row('Sector Jumps', fmt(m.jumps), 504); row('Titans cracked', fmt(m.titans || 0), 530); row('Charters earned', fmt(m.totalCharters || 0), 556); row('Fastest run', m.bestTime ? fmtTime(m.bestTime) : 'none yet', 582); row('Raiders, all time', fmt(m.raiders || 0), 608);
-}
 function drawGoal() {
-  const x = 140, y = 64, w = 600, h = 52;
+  const x = 0, y = 0, w = 600, h = 52, hov = pointIn(G.mouse, 0, 0, w, h);
   if (G.phase === 'mining' && G.ast && G.ast.type === 'titan') return drawBossBar(G.ast);
   const g = G.avail.find(it => !it.locked), wait = hullTier() >= 3 && !S.run.titanDone;
   rr(x, y, w, h, 10); ctx.fillStyle = 'rgba(8,10,20,0.82)'; ctx.fill();
   const ready = g && canAfford(g.cost), edge = canJump() ? CHARTER : wait ? sector().glow : ready ? '#5be38a' : 'rgba(255,255,255,0.18)';
   ctx.strokeStyle = edge; ctx.lineWidth = canJump() || wait || ready ? 2 : 1; ctx.stroke();
-  if (canJump()) { text('SECTOR JUMP READY', x + 14, y + 20, { size: 11, weight: 700, color: CHARTER }); text(`Jump for +${chartersPreview().total} Guild Charters whenever you like`, x + 14, y + 41, { size: 16, weight: 700 }); return; }
+  if (canJump() || ready) { if (hov) { rr(x, y, w, h, 10); ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fill(); } G.buttons.push({ x, y, w, h, on: () => { if (canJump()) { G.jumpConfirm = true; sfx.click(); } else buyNext(); } }); }
+  if (canJump()) { text('SECTOR JUMP READY', x + 14, y + 20, { size: 11, weight: 700, color: CHARTER }); text(`Jump for +${chartersPreview().total} Guild Charters: click here when you're ready`, x + 14, y + 41, { size: 16, weight: 700 }); return; }
   if (wait) { const n = S.run.titanIn ?? TITAN.wait; text('TITAN AHEAD', x + 14, y + 20, { size: 11, weight: 700, color: edge }); text(n <= 0 ? 'It is here. Good luck.' : `${n} rock${n > 1 ? 's' : ''} until the Titan. Spend your ore now!`, x + 14, y + 41, { size: 18, weight: 700 }); for (let i = 0; i < TITAN.wait; i++) { ctx.fillStyle = i < TITAN.wait - n ? edge : 'rgba(255,255,255,0.15)'; ctx.beginPath(); ctx.arc(x + w - 24 - (TITAN.wait - 1 - i) * 20, y + 26, 6, 0, 6.283); ctx.fill(); } return; }
   if (!g) { text('Every upgrade bought.', x + w / 2, y + 31, { size: 16, align: 'center' }); return; }
-  text(ready ? 'READY: BUY IT IN THE PANEL' : 'NEXT UPGRADE', x + 14, y + 20, { size: 11, weight: 700, color: ready ? '#5be38a' : 'rgba(232,236,246,0.65)' });
+  text(ready ? 'READY: CLICK HERE OR PRESS B TO BUY' : 'NEXT UPGRADE', x + 14, y + 20, { size: 11, weight: 700, color: ready ? '#5be38a' : 'rgba(232,236,246,0.65)' });
   const ks = Object.keys(g.cost), left = ks.length > 3 ? 236 : 290, step = ks.length > 3 ? 90 : 100, bw = step - 12;
   text(g.name.replace('New ship: ', ks.length > 3 ? '' : 'New ship: '), x + 14, y + 41, { size: 18, weight: 700 });
   ks.forEach((k, i) => { const bx = x + left + i * step, need = g.cost[k], have = Math.min(S.res[k], need); text(`${fmt(have)}/${fmt(need)}`, bx, y + 22, { size: 12, weight: 600, color: have >= need ? '#5be38a' : 'rgba(232,236,246,0.85)' }); rr(bx, y + 30, bw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fill(); rr(bx, y + 30, Math.max(4, bw * have / need), 8, 4); ctx.fillStyle = RES[k].color; ctx.fill(); });
-}
-function drawJumpConfirm() {
-  G.buttons = []; ctx.fillStyle = 'rgba(5,6,12,0.88)'; ctx.fillRect(0, 0, TUNING.W, TUNING.H);
-  const w = 840, x = (TUNING.W - w) / 2, y = 120, h = 650, c = chartersPreview(), stops = nextStops(), nx = S.meta.sector + 1; G.stop = stops.includes(G.stop) ? G.stop : stops[0];
-  rr(x, y, w, h, 16); ctx.fillStyle = '#0e1122'; ctx.fill(); ctx.strokeStyle = CHARTER; ctx.lineWidth = 1.5; ctx.stroke();
-  text(`Where to next? Sector ${nx}`, x + 28, y + 48, { size: 28, weight: 900 });
-  text(`Farther out: rocks ${Math.round((sectorTough(nx) - 1) * 100)}% tougher, ${Math.round((sectorRich(nx) - 1) * 100)}% more ore, upgrades cost ${Math.round((sectorCost(nx) - 1) * 100)}% more than back home.`, x + 28, y + 74, { size: 14, color: 'rgba(232,236,246,0.75)' });
-  stops.forEach((id, i) => {
-    const s = SECTORS.find(q => q.id === id), cw = 382, bx = x + 28 + i * (cw + 20), by = y + 94, ch = 268, on = G.stop === id, hov = pointIn(G.mouse, bx, by, cw, ch);
-    ctx.save(); rr(bx, by, cw, ch, 14); ctx.clip(); drawSky(id, bx, by, cw, ch); const g = ctx.createLinearGradient(0, by + 90, 0, by + ch); g.addColorStop(0, 'rgba(6,8,16,0)'); g.addColorStop(0.55, 'rgba(6,8,16,0.88)'); ctx.fillStyle = g; ctx.fillRect(bx, by, cw, ch); ctx.restore();
-    rr(bx, by, cw, ch, 14); ctx.strokeStyle = on ? CHARTER : hov ? 'rgba(255,255,255,0.6)' : 'rgba(255,255,255,0.2)'; ctx.lineWidth = on ? 4 : 1.5; ctx.stroke();
-    text(s.name, bx + 18, by + 190, { size: 24, weight: 900, color: s.glow }); wrapText(s.rule, bx + 18, by + 216, cw - 36, 21, { size: 16 });
-    if (on) { rr(bx + cw - 108, by + 12, 96, 26, 13); ctx.fillStyle = CHARTER; ctx.fill(); text('SELECTED', bx + cw - 60, by + 30, { size: 12, weight: 800, align: 'center', color: '#06202a' }); }
-    G.buttons.push({ x: bx, y: by, w: cw, h: ch, on: () => { G.stop = id; sfx.click(); } });
-  });
-  const ry = y + 398, rows = [['Ore mined', c.ore + c.leftover], [`Speed (under ${c.target} min, you ${fmtTime(c.min * 60)})`, c.speed], ['Titan cracked', c.titan || 0]]; if (c.first) rows.push(['First jump', c.first]);
-  text('GUILD CHARTERS EARNED', x + 28, ry, { size: 12, weight: 700, color: CHARTER });
-  rows.forEach(([k, v], i) => { text(k, x + 28, ry + 28 + i * 25, { size: 14 }); text(`+${v}`, x + 392, ry + 28 + i * 25, { size: 14, weight: 700, align: 'right', color: v ? CHARTER : 'rgba(232,236,246,0.6)' }); });
-  const ty = ry + 36 + rows.length * 25; ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(x + 28, ty - 14, 364, 1); charterIcon(x + 37, ty + 12, 9); text('Total', x + 54, ty + 18, { size: 18, weight: 700 }); text(`+${c.total}`, x + 392, ty + 19, { size: 24, weight: 900, align: 'right', color: CHARTER });
-  text('YOU KEEP', x + 440, ry, { size: 12, weight: 700, color: '#5be38a' }); ['Charters and perks', 'Your career record'].forEach((t, i) => text(`✓  ${t}`, x + 440, ry + 28 + i * 24, { size: 14 }));
-  text('YOU LEAVE BEHIND', x + 440, ry + 92, { size: 12, weight: 700, color: '#ff9a8c' }); ['Ships, upgrades and tools', 'Relics and all ore'].forEach((t, i) => text(`✕  ${t}`, x + 440, ry + 120 + i * 24, { size: 14 }));
-  button(x + 28, y + h - 76, 150, 50, { label: 'Not yet  [Esc]', on: () => { G.jumpConfirm = false; } });
-  button(x + w - 28 - 380, y + h - 76, 380, 50, { label: `Jump to ${SECTORS.find(s => s.id === G.stop).name}`, size: 16, active: true, on: () => sectorJump(G.stop) });
 }
 function drawOverlayFx() {
   if (G.warp) {
@@ -2584,6 +2571,88 @@ function drawOverlayFx() {
 // Tutorial: a short spotlight tour on the first run. Teaches by doing where it can (click a weak spot),
 // freezes the action while it explains the panels, is always skippable, and replays from the pause screen.
 // =====================================================================
+
+// The sky is painted into one screen-sized picture, so drawing it each frame costs almost nothing
+const bg = {};
+function renderBackground() {
+  const W = TUNING.W, H = TUNING.H, q = view.scale * view.dpr, id = sector().id, key = `${id} ${W} ${H} ${q}`, rush = clamp((G.starSpeed - 60) / 840, 0, 1);
+  if (bg.key !== key || !bg.cv || canvasLost(bg.ctx)) { bg.key = key; bg.cv = document.createElement('canvas'); bg.cv.width = Math.ceil((W + 40) * q); bg.cv.height = Math.ceil(H * q); const c = ctx; ctx = bg.ctx = bg.cv.getContext('2d'); ctx.scale(q, q); drawSky(id, 0, 0, W + 40, H); ctx = c; }
+  ctx.drawImage(bg.cv, -20 + Math.round(Math.sin(G.time * 0.03) * 18 * q) / q, 0, W + 40, H);
+  if (rush > 0) { ctx.fillStyle = `rgba(6,8,18,${rush * 0.35})`; ctx.fillRect(0, 0, W, H); }
+  const streak = Math.max(0, G.starSpeed - 60) * 0.05, glow = sector().glow;
+  for (const st of G.stars) {
+    ctx.globalAlpha = 0.25 + st.z * 0.75;
+    if (streak > 1) { ctx.strokeStyle = '#cfe3ff'; ctx.lineWidth = st.z * 2.2; ctx.beginPath(); ctx.moveTo(st.x, st.y); ctx.lineTo(st.x, st.y - streak * st.z); ctx.stroke(); }
+    else { ctx.fillStyle = st.z > 0.85 ? glow : '#dfe8ff'; const z = st.z * 2.1; ctx.fillRect(st.x, st.y, z, z); }
+  }
+  ctx.globalAlpha = 1;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) bg.key = null; });
+function renderTitle() {
+  renderBackground(); const t = G.time, tall = TUNING.H > TUNING.W * 1.25, w = tall ? 620 : 1200, h = tall ? Math.min(1300, 620 * TUNING.H / TUNING.W) : 840, z = Math.min(TUNING.W / w, TUNING.H / h);
+  G.titleRock = G.titleRock || { type: 'crystalline', size: 'L', r: 150, seed: 4242, hp: 1, maxHp: 1, cracks: [], flash: 0, wobble: 0, craters: [{ a: 1, d: 0.4, r: 0.2 }], pts: Array.from({ length: 13 }, (_, k) => ({ a: k / 13 * 6.283, r: 0.88 + 0.16 * Noise.hash(k, 2, 5) })) };
+  withT((TUNING.W - w * z) / 2, (TUNING.H - h * z) / 2, z, () => {
+    const k = tall ? 1 : 1.25, rx = tall ? 330 : 905, ry = (tall ? h * 0.52 : 345) + Math.sin(t * 0.7) * 6, sx = tall ? 372 : 452, sy = (tall ? h - 150 : 735) + Math.sin(t * 0.9) * 6;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+    [[-160, -62], [-100, -62], [-40, -62], [60, -40], [105, -40], [150, -40]].forEach(([gx, gy], i) => { const x0 = sx + gx * k, y0 = sy + gy * k - 14, x1 = rx + (tall ? -60 + i * 24 : -105 + i * 13), y1 = ry + (tall ? 105 : 70) + 12 * Math.sin(t * 1.3 + i), p = 0.55 + 0.45 * Math.sin(t * 5 + i); ctx.strokeStyle = `rgba(92,225,255,${0.08 + 0.12 * p})`; ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.strokeStyle = `rgba(225,250,255,${0.35 + 0.4 * p})`; ctx.lineWidth = 1.8; ctx.stroke(); });
+    ctx.restore(); drawAsteroid(G.titleRock, rx, ry); ctx.save(); ctx.translate(sx, sy); ctx.scale(k, k); ShipArt.draw(ctx, 3); ctx.restore();
+    const x = tall ? 36 : 72, y = tall ? 96 : 226, fs = tall ? 78 : 92; text('ASTEROID', x, y, { size: fs, weight: 900, color: '#f4f6ff' }); text('MINER', x, y + fs * 0.94, { size: fs, weight: 900, color: '#ffcf7a' });
+    text('Crack rocks. Outgrow your ship. Break the Titan.', x + 3, y + fs * 0.94 + 42, { size: tall ? 21 : 20, color: '#d5dcf0' });
+    const by = y + fs * 0.94 + 72, bw = tall ? 330 : 268, bh = tall ? 72 : 62, hov = pointIn(G.mouse, x, by, bw, bh); rr(x, by, bw, bh, 12); ctx.fillStyle = hov ? '#ffe3a8' : '#ffcf7a'; ctx.fill(); text(hadSave ? 'Continue' : 'Start mining', x + bw / 2, by + bh / 2 + 8, { size: tall ? 26 : 22, weight: 800, align: 'center', color: '#1a1204' });
+    if (hadSave) text(`Sector ${S.meta.sector}: ${sector().name} · ${HULLS[hullTier()].name}`, x + 3, by + bh + 30, { size: 16, color: 'rgba(232,236,246,0.85)' });
+    if (!tall && !L.compact) text('Click weak spots · 1-4 swap tools · Space fires Overdrive · B buys · P pauses · M mutes', x + 3, by + bh + (hadSave ? 56 : 32), { size: 14, color: 'rgba(232,236,246,0.7)' });
+  });
+}
+function drawRelicPick() {
+  const P = G.relicPick; P.t += 1 / 60; const n = P.ids.length, slim = L.portrait, w = slim ? 440 : n * 270 + (n - 1) * 26, h = slim ? 90 + n * 138 : 390;
+  modal(w, h, `rgba(5,6,12,${0.82 * Math.min(1, P.t * 5)})`, () => {
+    text('Choose a relic', w / 2, 34, { size: slim ? 32 : 40, weight: 900, align: 'center', color: '#ffd75e' }); text('It works for the rest of this run.', w / 2, 62, { size: 16, align: 'center', color: 'rgba(232,236,246,0.85)' });
+    P.ids.forEach((id, i) => {
+      const r = RELICS.find(q => q.id === id), e = easeOut(clamp(P.t * 4 - i * 0.35, 0, 1)), cw = slim ? w : 270, ch = slim ? 126 : 290, x = slim ? 0 : i * 296, y0 = slim ? 84 + i * 138 : 92, hov = pointIn(G.mouse, x, y0, cw, ch), y = y0 + (1 - e) * 50 - (hov ? 5 : 0);
+      ctx.globalAlpha = e; rr(x, y, cw, ch, 16); ctx.fillStyle = hov ? '#1f2640' : '#131728'; ctx.fill(); ctx.strokeStyle = r.col; ctx.lineWidth = hov ? 3 : 1.5; ctx.stroke();
+      if (slim) { relicIcon(r, x + 62, y + 63, 62); text(r.name, x + 124, y + 44, { size: 20, weight: 800, color: r.col }); wrapText(r.desc, x + 124, y + 72, cw - 142, 21, { size: 16 }); }
+      else { relicIcon(r, x + cw / 2, y + 80, 78); text(r.name, x + cw / 2, y + 156, { size: 20, weight: 800, align: 'center', color: r.col }); wrapText(r.desc, x + cw / 2, y + 186, cw - 44, 21, { size: 16, align: 'center' }); text(`Press ${i + 1}`, x + cw / 2, y + 270, { size: 12, align: 'center', color: 'rgba(232,236,246,0.7)' }); }
+      ctx.globalAlpha = 1; if (P.t > 0.45) G.buttons.push({ x, y: y0, w: cw, h: ch, on: () => takeRelic(id) });
+    });
+  });
+}
+function drawPause() {
+  const slim = L.portrait, W = slim ? 350 : 720, H = slim ? 690 : 600, m = S.meta;
+  modal(W, H, 'rgba(5,6,12,0.9)', () => {
+    const x = 12, w = 326; text('Paused', x, 42, { size: 44, weight: 900 }); button(x, 62, w, 50, { label: 'Resume  [P]', size: 16, active: true, on: () => { G.paused = false; } });
+    const slider = (label, key, y) => { text(label, x, y, { size: 14, weight: 600 }); const v = S.settings[key], n = 5; for (let i = 0; i <= n; i++) { const bx = x + 68 + i * 44; if (!i) { button(bx, y - 24, 38, 36, { label: 'Off', size: 12, active: v === 0, on: () => { S.settings[key] = 0; SFX.level(); save(); } }); continue; } rr(bx, y - 24, 38, 36, 7); ctx.fillStyle = v >= i / n - 0.01 ? CHARTER : 'rgba(255,255,255,0.12)'; ctx.fill(); G.buttons.push({ x: bx, y: y - 24, w: 38, h: 36, on: () => { S.settings[key] = i / n; S.settings.sound = true; SFX.level(); sfx.weak(1); save(); } }); } };
+    slider('Music', 'music', 156); slider('Effects', 'fx', 202);
+    const half = (w - 8) / 2, tog = (label, key, bx, y) => button(bx, y, half, 40, { label: `${label}: ${S.settings[key] ? 'On' : 'Off'}`, size: 14, on: () => { S.settings[key] = !S.settings[key]; save(); } });
+    tog('Sound', 'sound', x, 232); tog('Shake', 'shake', x + half + 8, 232); tog('Flashes', 'flash', x, 280); button(x + half + 8, 280, half, 40, { label: 'Replay tips', on: () => { startTutorial(true); } });
+    button(x, 334, w, 48, { label: `Hangar: paint and medals  ${m.medals.length}/${MEDALS.length}`, border: '#ffd75e', on: () => { G.hangar = true; G.paused = false; sfx.click(); } });
+    const x2 = slim ? x : 390, y2 = slim ? 418 : 84, row = (k, v, y) => { text(k, x2, y, { size: 14, color: 'rgba(232,236,246,0.8)' }); text(v, x2 + w - 14, y, { size: 14, weight: 700, align: 'right' }); };
+    text(`Sector ${m.sector}: ${sector().name}`, x2, y2, { size: 18, weight: 800, color: sector().glow }); const nl = wrapText(sector().rule, x2, y2 + 24, w - 14, 18, { size: 14, color: 'rgba(232,236,246,0.85)' }), y3 = y2 + 34 + nl * 18;
+    row('Run time', fmtTime(S.run.time), y3); row('Rocks this run', fmt(S.mined), y3 + 23); row('Best combo', `x${S.run.bestCombo}`, y3 + 46); row('Raiders shot down', fmt(S.run.raiders), y3 + 69);
+    if (!slim) { text('Career', x2, y3 + 116, { size: 18, weight: 800, color: CHARTER }); row('Sector Jumps', fmt(m.jumps), y3 + 142); row('Titans cracked', fmt(m.titans || 0), y3 + 165); row('Rocks mined', fmt(stat('rocks')), y3 + 188); row('Charters earned', fmt(m.totalCharters || 0), y3 + 211); row('Fastest run', m.bestTime ? fmtTime(m.bestTime) : 'none yet', y3 + 234); }
+    const ry = H - 76; button(x, ry, w, 40, { label: G.resetArm > 0 ? 'Click again to erase everything' : 'Reset save…', border: '#ff7a6a', on: () => { if (G.resetArm > 0) { resetGame(); G.paused = false; } else G.resetArm = 3; } }); text('Deletes all progress. Cannot be undone.', x, ry + 60, { size: 12, color: 'rgba(255,154,140,0.9)' });
+  });
+}
+function drawJumpConfirm() {
+  const c = chartersPreview(), stops = nextStops(), nx = S.meta.sector + 1, slim = L.portrait, w = slim ? 440 : 840, h = slim ? 800 : 640; G.stop = stops.includes(G.stop) ? G.stop : stops[0];
+  modal(w, h, 'rgba(5,6,12,0.92)', () => {
+    text(`Where to next? Sector ${nx}`, 8, 34, { size: 28, weight: 900 }); wrapText(`Farther out: rocks ${Math.round((sectorTough(nx) - 1) * 100)}% tougher, ${Math.round((sectorRich(nx) - 1) * 100)}% more ore, upgrades cost ${Math.round((sectorCost(nx) - 1) * 100)}% more than back home.`, 8, 60, w - 16, 18, { size: 14, color: 'rgba(232,236,246,0.8)' });
+    stops.forEach((id, i) => {
+      const s = SECTORS.find(q => q.id === id), T = TITANS[id], cw = slim ? w : 410, ch = slim ? 176 : 270, bx = slim ? 0 : i * 430, by = slim ? 94 + i * 186 : 80, on = G.stop === id, hov = pointIn(G.mouse, bx, by, cw, ch);
+      ctx.save(); rr(bx, by, cw, ch, 14); ctx.clip(); drawSky(id, bx, by, cw, ch); const g = ctx.createLinearGradient(0, by + ch * 0.25, 0, by + ch); g.addColorStop(0, 'rgba(6,8,16,0)'); g.addColorStop(0.45, 'rgba(6,8,16,0.88)'); ctx.fillStyle = g; ctx.fillRect(bx, by, cw, ch); ctx.restore();
+      rr(bx, by, cw, ch, 14); ctx.strokeStyle = on ? CHARTER : hov ? 'rgba(255,255,255,0.6)' : 'rgba(255,255,255,0.2)'; ctx.lineWidth = on ? 4 : 1.5; ctx.stroke();
+      text(s.name, bx + 18, by + ch - 88, { size: 24, weight: 900, color: s.glow }); wrapText(s.rule, bx + 18, by + ch - 62, cw - 36, 19, { size: 14 }); text(`Titan: ${T.name}${S.meta.cracked[id] ? ' (cracked)' : ' · unlocks a paint job'}`, bx + 18, by + ch - 16, { size: 12, weight: 700, color: 'rgba(255,215,94,0.95)' });
+      if (on) { rr(bx + cw - 108, by + 12, 96, 26, 13); ctx.fillStyle = CHARTER; ctx.fill(); text('SELECTED', bx + cw - 60, by + 30, { size: 12, weight: 800, align: 'center', color: '#06202a' }); }
+      G.buttons.push({ x: bx, y: by, w: cw, h: ch, on: () => { G.stop = id; sfx.click(); } });
+    });
+    const ry = slim ? 490 : 384, rows = [['Ore mined', c.ore + c.leftover], [`Speed (under ${c.target} min, you ${fmtTime(c.min * 60)})`, c.speed], ['Titan cracked', c.titan || 0]], R = slim ? w - 8 : 400; if (c.first) rows.push(['First jump', c.first]);
+    text('GUILD CHARTERS EARNED', 8, ry, { size: 12, weight: 700, color: CHARTER }); rows.forEach(([k, v], i) => { text(k, 8, ry + 26 + i * 24, { size: 14 }); text(`+${v}`, R, ry + 26 + i * 24, { size: 14, weight: 700, align: 'right', color: v ? CHARTER : 'rgba(232,236,246,0.6)' }); });
+    const ty = ry + 32 + rows.length * 24; ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(8, ty - 14, R - 8, 1); charterIcon(17, ty + 12, 9); text('Total', 34, ty + 18, { size: 18, weight: 700 }); text(`+${c.total}`, R, ty + 19, { size: 24, weight: 900, align: 'right', color: CHARTER });
+    if (slim) text('You keep charters, perks, medals and paint. Ships and ore stay behind.', 8, ty + 50, { size: 12, color: 'rgba(232,236,246,0.8)' });
+    else { text('YOU KEEP', 440, ry, { size: 12, weight: 700, color: '#5be38a' }); ['Charters and perks', 'Medals and paint jobs'].forEach((t, i) => text(`✓  ${t}`, 440, ry + 26 + i * 24, { size: 14 })); text('YOU LEAVE BEHIND', 440, ry + 86, { size: 12, weight: 700, color: '#ff9a8c' }); ['Ships, upgrades and tools', 'Relics and all ore'].forEach((t, i) => text(`✕  ${t}`, 440, ry + 112 + i * 24, { size: 14 })); }
+    button(0, h - 58, 130, 50, { label: 'Not yet  [Esc]', on: () => { G.jumpConfirm = false; } }); button(slim ? 140 : w - 380, h - 58, slim ? w - 140 : 380, 50, { label: `Jump to ${SECTORS.find(s => s.id === G.stop).name}`, size: 16, active: true, on: () => sectorJump(G.stop) });
+  });
+}
+
 // Lessons: the first two run at the start; the rest appear the first time each thing matters.
 // "Replay tutorial" on the pause screen walks through all of them in order.
 const TUT = [
@@ -2591,25 +2660,25 @@ const TUT = [
     body: 'Your turrets cut the asteroid above you automatically. When it breaks, its ore is yours.' },
   { id: 'weak', live: true, rect: () => astRect(), title: 'Click the weak spots',
     body: 'Glowing spots pop up on the rock. Click one now: it deals big bonus damage and drops extra ore.', wait: 'Click a weak spot, or press Next' },
-  { id: 'combo', rect: () => ({ x: 704, y: 130, w: 160, h: 108 }), title: 'Keep the combo going', when: () => G.combo >= 2,
+  { id: 'combo', rect: () => tfRect('combo', { x: 704, y: 130, w: 160, h: 108 }), title: 'Keep the combo going', when: () => G.combo >= 2,
     body: 'Click weak spots back to back and everything mines faster, up to +50%. Wait too long and the combo runs out.' },
   { id: 'raid', rect: null, title: 'Raiders!', when: () => G.raid && G.raid.t > 1.4,
     body: 'They want your ore. Click the red-marked ships to shoot them. Clear them all for loot and a full Overdrive charge.' },
   { id: 'titan', rect: null, title: 'This is the Titan', when: () => G.phase === 'mining' && G.ast && G.ast.type === 'titan',
     body: 'Click its armour plates to break them, then hit the core. Shoot falling debris, or it breaks your combo. You cannot lose, so go all in.' },
-  { id: 'ore', rect: () => ({ x: 0, y: 0, w: 570, h: 52 }), title: 'Your ore', when: () => S.res.iron >= 8,
+  { id: 'ore', rect: () => ({ x: 0, y: 0, w: RES_POS.crystal.x + 110 * L.ts, h: L.top }), title: 'Your ore', when: () => S.res.iron >= 8,
     body: 'Every rock type gives a different ore. New ores unlock as you discover new kinds of rock.' },
-  { id: 'upgrades', rect: () => ({ x: TUNING.PLAY_W, y: 53, w: 320, h: TUNING.H - 53 }), title: 'Spend ore on upgrades', when: () => G.avail.some(it => !it.locked && canAfford(it.cost)),
+  { id: 'upgrades', rect: () => ({ x: L.panel.x + 2, y: L.panel.y, w: L.panel.w - 4, h: L.panel.h }), title: 'Spend ore on upgrades', when: () => G.avail.some(it => !it.locked && canAfford(it.cost)),
     body: 'Click a card to buy it. Each card shows exactly what changes, like x1.50 → x1.75. BUY NEXT marks the best pick.' },
   { id: 'tools', rect: () => { const r = rectToScreen(shipHotspots().tool); return { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 16 }; }, title: 'Swap tools',
     when: () => S.tools.length > 1 && G.phase === 'mining' && G.ast && toolMult(bestOwnedTool(G.ast.type), G.ast.type) > toolMult(S.tool, G.ast.type),
     body: 'Click your turrets or press 1-4. Each tool is FAST on some rocks and SLOW on others, so match it to the rock.' },
-  { id: 'speed', rect: () => ({ x: 964, y: 4, w: 232, h: 46 }), title: 'Mining speed', when: () => Object.keys(S.up).some(k => S.up[k] > 0) && S.hints.tutSeen.upgrades,
+  { id: 'speed', rect: () => (L.narrow ? tfRect('left', { x: 12, y: 160 + Math.min(3, previewCount()) * 58 + 8, w: 204, h: 74 }) : { x: TUNING.W - 226 * L.ts, y: 3, w: 222 * L.ts, h: L.top - 6 }), title: 'Mining speed', when: () => Object.keys(S.up).some(k => S.up[k] > 0) && S.hints.tutSeen.upgrades,
     body: 'Goes up every time you upgrade. The line under it tells you how well your current tool suits this rock.' },
-  { id: 'overdrive', rect: () => ({ x: 650, y: 688, w: 224, h: 128 }), title: 'Overdrive', when: () => G.heat >= TUNING.heat.max && G.phase === 'mining',
+  { id: 'overdrive', rect: () => tfRect('heat', L.compact ? { x: 632, y: 824, w: 246, h: 72 } : { x: 650, y: 688, w: 224, h: 128 }), title: 'Overdrive', when: () => G.heat >= TUNING.heat.max && G.phase === 'mining',
     body: 'Mining charges Overdrive. When the bar is full, press Space or click the button to blast a big chunk off the rock for extra ore.' },
-  { id: 'plan', rect: () => ({ x: 8, y: 134, w: 212, h: 160 + previewCount() * 58 + 40 }), title: 'Plan ahead', when: () => S.mined >= 6,
-    body: 'See the next rocks and the best tool for each. Your ship card shows how far every upgrade can go on this hull.' },
+  { id: 'plan', rect: () => tfRect('left', { x: 8, y: 134, w: 212, h: Math.min(previewCount(), 3) * 58 + 32 }), title: 'Plan ahead', when: () => S.mined >= 6,
+    body: 'These rocks are coming up. Click one to mine it next, and let the others drift by. Some have special traits.' },
   { id: 'final', rect: null, title: 'The long game', when: () => hullTier() >= 1,
     body: 'Each new ship mines much faster. Get the Colossus, crack the Titan, then jump to a new sector with new rules and permanent perks.', last: true },
 ];
@@ -2664,14 +2733,16 @@ function drawTutorial() {
     ctx.beginPath(); if (r.round) ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, 6.283); else rr(r.x, r.y, r.w, r.h, 10); ctx.stroke();
   }
   ctx.restore();
-  // the card: below the spotlight if there's room, else above, else beside; always on screen
-  const w = 380, h = 170;
-  let x, y;
-  if (!r) { x = (TUNING.W - w) / 2; y = (TUNING.H - h) / 2; }
-  else if (r.y + r.h + 16 + h < TUNING.H - 8) { x = r.x + r.w / 2 - w / 2; y = r.y + r.h + 16; }
-  else if (r.y - 16 - h > 60) { x = r.x + r.w / 2 - w / 2; y = r.y - 16 - h; }
-  else { x = r.x > TUNING.W / 2 ? r.x - w - 16 : r.x + r.w + 16; y = r.y + r.h / 2 - h / 2; }
-  x = clamp(x, 8, TUNING.W - w - 8); y = clamp(y, 60, TUNING.H - h - 8);
+  const w = 380, h = 170, z = L.s, W = w * z, H = h * z, mid = v => v - W / 2; let cx, cy;
+  if (!r) { cx = mid(TUNING.W / 2); cy = (TUNING.H - H) / 2; }
+  else if (r.y + r.h + 16 + H < TUNING.H - 8) { cx = mid(r.x + r.w / 2); cy = r.y + r.h + 16; }
+  else if (r.y - 16 - H > L.top) { cx = mid(r.x + r.w / 2); cy = r.y - 16 - H; }
+  else { cx = r.x > TUNING.W / 2 ? r.x - W - 16 : r.x + r.w + 16; cy = r.y + r.h / 2 - H / 2; }
+  cx = clamp(cx, 8, TUNING.W - W - 8); cy = clamp(cy, L.top + 8, TUNING.H - H - 8); const n0 = G.buttons.length;
+  withT(cx, cy, z, () => tutCard(st, k, w, h)); G.tutButtons = G.buttons.splice(n0);
+}
+function tutCard(st, k, w, h) {
+  const x = 0, y = 0;
   ctx.globalAlpha = k;
   rr(x, y, w, h, 12); ctx.fillStyle = 'rgba(14,17,34,0.98)'; ctx.fill();
   ctx.strokeStyle = 'rgba(255,226,122,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
@@ -2685,16 +2756,14 @@ function drawTutorial() {
   lines.forEach((ln, i) => text(ln, x + 16, y + 54 + i * 20, { size: 14, color: '#e8ecf6' }));
   if (st.wait) text(st.wait, x + 16, y + 54 + lines.length * 20 + 2, { size: 12, weight: 600, color: 'rgba(255,226,122,0.85)' });
   ctx.globalAlpha = 1;
-  G.tutButtons = [];
   const lbl = G.tut.single ? 'Got it' : st.last ? 'Start mining' : 'Next  →', bw = st.last && !G.tut.single ? 140 : 96;
   button(x + w - bw - 12, y + h - 48, bw, 36, { label: lbl, active: true, on: tutNext });
-  G.tutButtons.push(G.buttons.pop());
   if (!st.last || G.tut.single) {
     const sx = x + 12;
     button(sx, y + h - 48, G.tut.full ? 88 : 104, 36, { label: G.tut.full ? 'Skip tour' : 'Skip all tips', on: () => { sfx.click(); endTutorial(); } });
-    G.tutButtons.push(G.buttons.pop());
-  }
+    }
 }
+
 
 // =====================================================================
 // 12. Input
@@ -2708,17 +2777,18 @@ canvas.addEventListener('pointermove', e => {
   if (G.drag) {
     const dy = G.mouse.y - G.drag.y0;
     if (Math.abs(dy) > 8) G.drag.moved = true;
-    if (G.drag.moved) G.panelScroll = clamp(G.drag.s0 - dy, 0, G.panelMax || 0);
+    if (G.drag.moved) G.panelScroll = clamp(G.drag.s0 - dy / L.panel.k, 0, G.panelMax || 0);
   }
 });
 canvas.addEventListener('wheel', e => {
   const p = toVirtual(e);
-  if (G.scene === 'play' && p.x > TUNING.PLAY_W && G.panelMax > 0) { e.preventDefault(); G.panelScroll = clamp((G.panelScroll || 0) + e.deltaY, 0, G.panelMax); }
+  if (G.scene === 'play' && inPanel(p) && G.panelMax > 0) { e.preventDefault(); G.panelScroll = clamp((G.panelScroll || 0) + e.deltaY, 0, G.panelMax); }
 }, { passive: false });
+const inPanel = p => p.x >= L.panel.x && p.y >= L.panel.y && p.x <= L.panel.x + L.panel.w;
 function clickButtons(p) {
   for (let i = G.buttons.length - 1; i >= 0; i--) {   // last drawn = on top
     const b = G.buttons[i];
-    if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return true; }
+    if (pointIn(p, b.x, b.y, b.w, b.h)) { G.buttons = []; b.on(); return true; }   // one click per drawn frame: a double-click must not buy twice
   }
   return false;
 }
@@ -2735,7 +2805,7 @@ canvas.addEventListener('pointerdown', e => {
   G.mouse = p;
   if (G.scene === 'title') { G.scene = 'play'; sfx.click(); if (!S.hints.tutDone && S.mined === 0 && !(S.hints.tutSeen || {}).mines) startTutorial(); return; }
   if (G.warp) return;
-  if (G.paused || G.perks || G.jumpConfirm || G.relicPick) {
+  if (G.paused || G.perks || G.jumpConfirm || G.relicPick || G.hangar) {
     for (let i = G.buttons.length - 1; i >= 0; i--) { const b = G.buttons[i]; if (pointIn(p, b.x, b.y, b.w, b.h)) { b.on(); return; } }
     return;   // clicks outside the buttons do nothing, so a stray click can't resume mid-thought
   }
@@ -2746,15 +2816,15 @@ canvas.addEventListener('pointerdown', e => {
     if (!inside) return;
   }
   // touch: a drag on the upgrade panel scrolls it; a tap (no drag) still buys, on release
-  if (e.pointerType !== 'mouse' && p.x > TUNING.PLAY_W && p.y > 96 && G.panelMax > 0) {
+  if (e.pointerType !== 'mouse' && inPanel(p) && p.y > L.panel.y + 38 * L.panel.k && G.panelMax > 0) {
     G.drag = { y0: p.y, s0: G.panelScroll || 0, moved: false, p };
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     return;
   }
-  if (p.x < TUNING.PLAY_W && p.y > 124 && !G.picker && clickTargets(toWorld(p.x, p.y))) return;
+  if (inPlay(p) && p.y > L.goalB && !G.picker && clickTargets(toWorld(p.x, p.y))) return;
   if (clickButtons(p)) return;
   G.picker = null;
-  if (G.phase === 'mining' && G.ast && p.x < TUNING.PLAY_W) {
+  if (G.phase === 'mining' && G.ast && inPlay(p)) {
     const wp = toWorld(p.x, p.y);
     for (const w of G.weak) {
       if (Math.hypot(wp.x - (AST.x + w.ox), wp.y - (AST.y + w.oy)) <= TUNING.weak.clickRadius * (1 + 0.35 * relic('eye')) / G.zoom) { hitWeak(w); return; }
@@ -2770,6 +2840,7 @@ window.addEventListener('keydown', e => {
     if (e.code === 'Enter' || e.code === 'ArrowRight') { tutNext(); return; }
     if (e.code === 'Escape') { endTutorial(); return; }
   }
+  if (G.hangar) { if (e.code === 'Escape' || e.code === 'KeyP') G.hangar = false; return; }
   if (e.code === 'Escape' && G.perks) { G.perks = null; return; }
   if (e.code === 'Escape' && G.jumpConfirm) { G.jumpConfirm = false; return; }
   if (G.perks || G.jumpConfirm || G.warp) return;
@@ -2779,6 +2850,7 @@ window.addEventListener('keydown', e => {
   if (e.code === 'Backquote') { G.debug = !G.debug; return; }
   if (e.code === 'KeyM') { S.settings.sound = !S.settings.sound; save(); return; }
   if (G.paused) return;
+  if (e.code === 'KeyB') buyNext();
   if (e.code === 'Digit1') setTool('drill');
   if (e.code === 'Digit2') setTool('lance');
   if (e.code === 'Digit3') setTool('laser');
@@ -2804,6 +2876,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 function start(d) {
+  resize();
   // If browser storage is unavailable, fall back to the page's own snapshot across republishes
   if (!loaded && d && d.v === 1) { S = Object.assign(newSave(), d); hadSave = S.mined > 0; }
   initRuntime();

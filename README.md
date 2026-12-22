@@ -1,13 +1,17 @@
 # Asteroid Miner
 
-A browser space-mining game. Your ship cuts asteroids by itself while you click weak spots to build combos, fire Overdrive blasts, shoot down raiders and pick relics. Grow from a beat-up Prospector to the six-gun Colossus, crack the Titan, then jump to a new sector with new rules.
+A browser space-mining game. Your ship cuts asteroids by itself while you click weak spots to build combos, fire Overdrive blasts, shoot down raiders and pick relics. Grow from a beat-up Prospector to the six-gun Colossus, crack the Titan, then jump to a new sector with new rules and a different Titan.
+
+It fits any window: desktop, a narrow side panel, or a phone either way up.
 
 **Play:** https://emeryassistant.github.io/asteroid-miner/ (or open `index.html` in any modern browser)
 
 ## Controls
 - Click weak spots, raiders, Titan armour and falling debris
 - 1-4 or click your turrets: swap tools. Click the dish: swap scanners
-- Space: Overdrive. P: pause. M: mute
+- Click a card under Next Rocks to choose what you mine next
+- Space: Overdrive. B: buy the best upgrade. P: pause. M: mute
+- Pause > Hangar: paint jobs and medals
 
 One self-contained HTML file: no build step, no dependencies. Progress saves in your browser.
 The version from before the big December 2026 update is on the branch `saved-2026-12-22-copy`.
